@@ -1,0 +1,1 @@
+{"name":"contractdrift","version":"1.0.0","private":true,"type":"module","engines":{"node":">=24"},"scripts":{"test":"node --test","audit":"node agent/run.js"},"dependencies":{"@sentry/node":"11.27.0"}}
