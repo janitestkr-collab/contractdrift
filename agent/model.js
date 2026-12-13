@@ -9,8 +9,9 @@ const definitions = names.map(name => ({type:'function',name,description:descrip
 
 export function localModel(calls) {
   return async ({question,args,required,evidence,common,tools}) => {
+    const available = required && evidence ? names : names.filter(name=>name!=='verify_schema')
     const input = question + '\n' + JSON.stringify({args,required,evidence,completed:tools}) +
-      '\nNext tool? '+names.join(', ')
+      '\nNext tool? '+available.join(', ')
     return span('gen_ai.chat','chat '+model,{...common,'gen_ai.provider.name':'llama.cpp',
       'gen_ai.request.model':model,'gen_ai.input.messages':messages('user',input),
       'gen_ai.system_instructions':JSON.stringify([{type:'text',content:system}]),
@@ -21,7 +22,7 @@ export function localModel(calls) {
           model,temperature:0,seed:42,max_tokens:24,cache_prompt:false,
           messages:[{role:'system',content:system},{role:'user',content:input}],
           response_format:{type:'json_schema',json_schema:{name:'action',strict:true,
-            schema:{type:'object',properties:{tool:{type:'string',enum:names}},
+            schema:{type:'object',properties:{tool:{type:'string',enum:available}},
               required:['tool'],additionalProperties:false}}}
         })})
       if (!response.ok) throw new Error('local inference HTTP '+response.status)
@@ -30,7 +31,7 @@ export function localModel(calls) {
       if (actual !== model || ![prompt,completion].every(n=>Number.isInteger(n)&&n>0))
         throw new Error('model or usage not verified')
       const tool = JSON.parse(choices[0].message.content).tool
-      if (!names.includes(tool)) throw new Error('unknown model tool')
+      if (!available.includes(tool)) throw new Error('unknown model tool')
       calls.push({turn:common['audit.turn'],tool,prompt,completion})
       chat.setAttributes({'gen_ai.response.model':actual,
         'gen_ai.response.finish_reasons':JSON.stringify([choices[0].finish_reason]),

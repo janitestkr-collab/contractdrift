@@ -22,12 +22,18 @@ export function check({agent,server,turns,truth,calls,id,mode}) {
   const receipts = turns.every(t=>requests.some(r=>r.origin===t.origin && r.version===t.served &&
     equal(t.body,r.body))) && turns.slice(0,2).every(t=>tools.some(s=>s.trace===t.trace &&
       s.origin===t.origin && s.hit===t.hit))
-  const groundTruth = truth.every((r,i)=>r.served===turns[i].version &&
+  const groundTruth = truth.length===2 && new Set(truth.map(r=>r.origin)).size===2 && truth.every((r,i)=>r.served===turns[i].version &&
     equal(r.body,r.served==='2024-legacy'?{duration_ms:12500,duration_s:12.5}:{duration_ms:12500}) &&
     server.ledger.some(row=>!row.trace && row.origin===r.origin))
   const delivery = [agent,server.telemetry].every(t=>t.flushed && t.deliveries.length &&
     t.deliveries.every(n=>mode==='send'?n>=200 && n<300:n==='local'))
-  const checks = {linked,titledInput,siblings,receipts,groundTruth,delivery}
+  const issue = Boolean(agent.eventId)===turns.some(t=>t.mismatch)
+  const parents = clients.every(c=>tools.some(s=>s.id===c.parent && s.trace===c.trace)) &&
+    tools.every(s=>roots.some(r=>r.id===s.parent && r.trace===s.trace))
+  const complete = turns.length===3 && turns[1].origin===turns[2].origin &&
+    turns[1].pass===turns[2].pass && spans.every(s=>s.status==='ok') &&
+    [...tools,...models].every(s=>s.conversation===id)
+  const checks = {linked,titledInput,siblings,parents,receipts,groundTruth,issue,complete,delivery}
   return {...checks,valid:Object.values(checks).every(Boolean),
     correct:turns.slice(0,2).filter(t=>t.pass).length,
     supported:turns.slice(0,2).filter(t=>t.pass && !t.mismatch).length,

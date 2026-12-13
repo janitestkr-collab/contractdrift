@@ -38,6 +38,7 @@ export function init(id, send) {
       return {
         flush:timeout=>network ? network.flush(timeout) : Promise.resolve(true),
         async send(envelope) {
+          for (const [,item] of envelope[1]) if (item.sdk) delete item.sdk.packages
           const data = JSON.stringify(envelope[1])
           if (/https?:\/\/|[A-Z]:[\\/]|@|cookie|authorization|\/Users\//i.test(data)) {
             deliveries.push('blocked')

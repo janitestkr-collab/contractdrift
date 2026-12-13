@@ -4,7 +4,7 @@ import { init, span, finish } from '../telemetry.js'
 import { serve } from './builds.js'
 
 const [id,mode] = process.argv.slice(2)
-init(id,mode==='send')
+if (id) init(id,mode==='send')
 const ledger = []
 const server = createServer(async (req,res) => {
   if (req.method!=='GET' || !/^\/v1\/builds\/\d+$/.test(req.url)) return res.writeHead(404).end()

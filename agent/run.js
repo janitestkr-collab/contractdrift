@@ -1,6 +1,6 @@
-import { fork } from 'node:child_process'
+import { fork, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { execFileSync } from 'node:child_process'
+
 import * as Sentry from '@sentry/node'
 import { init,span,finish } from '../telemetry.js'
 import { audit,route } from './audit.js'
@@ -15,7 +15,7 @@ const calls = []
 async function main() {
   if (!Array.isArray(versions) || !['local','send','replay'].includes(mode)) throw new Error('arguments')
   const revision = execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()
-  process.env.AUDIT_RELEASE = 'contractdrift@'+revision
+  process.env.AUDIT_RELEASE = 'contractdrift-'+revision
   init(id,mode==='send')
   const child = fork(new URL('../server/api.js',import.meta.url),[id,mode],{silent:true})
   const next = async () => {
@@ -46,7 +46,7 @@ async function main() {
     report.turns = run.turns
     report.truth = await Promise.all(versions.map(v=>get(v)))
   } catch (e) {
-    report.failure = e.message.replace(/[^a-zA-Z0-9 ]/g,'').slice(0,55)
+    report.failure = /^(incomplete tool inputs|tool budget|turn timeout|local inference HTTP \d+|model or usage not verified|unknown model tool)$/.test(e.message) ? e.message : 'request or structured response failed'
     process.exitCode = 1
   } finally {
     const closing = next()
