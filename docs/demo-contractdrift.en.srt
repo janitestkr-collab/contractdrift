@@ -1,0 +1,123 @@
+1
+00:00:00,100 --> 00:00:01,929
+Two contract audits passed.
+
+2
+00:00:01,989 --> 00:00:05,177
+Sentry showed the second
+reused the wrong response.
+
+3
+00:00:05,213 --> 00:00:10,797
+Turn 2 logged 0 downstream
+spans, reusing Turn 1.
+
+4
+00:00:10,857 --> 00:00:14,124
+After the fix, 0 to 3
+downstream spans:
+
+5
+00:00:14,159 --> 00:00:17,417
+client, server, serialize
+fetched a fresh receipt.
+
+6
+00:00:17,477 --> 00:00:20,971
+Supported verdicts rose
+from 4/6 to 6/6.
+
+7
+00:00:21,171 --> 00:00:25,816
+time-lapse · 24.1 s
+for three turns (Qwen2.5-1.5B).
+
+8
+00:00:25,876 --> 00:00:28,409
+Qwen picks tools.
+Code checks receipts.
+
+9
+00:00:28,720 --> 00:00:31,560
+Archived Sentry-linked
+reverse run (6e5f5e69):
+
+10
+00:00:31,595 --> 00:00:37,435
+Sentry captured the same
+scenario on Trace 93d17a00.
+
+11
+00:00:37,495 --> 00:00:41,954
+Turn 1: 10 spans. Turn 2:
+5.07 ms cache hit,
+
+12
+00:00:41,989 --> 00:00:46,528
+reusing d8f8bf00 on the
+ledger's single traced GET.
+
+13
+00:00:48,448 --> 00:00:53,371
+In forward order, the same
+bug causes a false fail.
+
+14
+00:00:53,431 --> 00:00:55,900
+Single traces show
+0 tool errors.
+
+15
+00:00:55,960 --> 00:00:58,649
+Sentry Conversations
+links all 3 turns,
+
+16
+00:00:58,684 --> 00:01:02,945
+tying Turn 3's citation
+to Turn 1 receipt dd6ec762.
+
+17
+00:01:04,865 --> 00:01:08,386
+Fix took 2 files: scope
+cache key by contract,
+
+18
+00:01:08,421 --> 00:01:11,317
+reject wrong-version
+receipts before caching.
+
+19
+00:01:11,397 --> 00:01:15,836
+Matched reverse Turn 2:
+0 to 3 downstream spans,
+
+20
+00:01:15,871 --> 00:01:19,940
+client, server, serialize:
+10 spans, fresh receipt.
+
+21
+00:01:20,000 --> 00:01:23,152
+Completed mismatch events
+dropped from 2 to 0.
+
+22
+00:01:23,212 --> 00:01:26,812
+Forward input rose +25
+tokens across 3 turns.
+
+23
+00:01:28,732 --> 00:01:33,761
+Repeats consumed 518 of
+641 pilot tokens.
+
+24
+00:01:33,821 --> 00:01:38,488
+None of 42 live decisions
+repeated a tool in a turn.
+
+25
+00:01:38,588 --> 00:01:45,319
+Verify offline: npm run
+replay and npm test (no LLM).

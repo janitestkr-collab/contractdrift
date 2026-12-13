@@ -1,4 +1,7 @@
 node_modules/
+.env
 .env*
+*.env
+.sentry-local.env
 .local/
 *.log
