@@ -20,10 +20,15 @@ export function verify(version, body) {
 export function evidenceCache() {
   const cache = new Map()
   return async (path, version, request) => {
-    const key = 'GET ' + path
+    const key = JSON.stringify(['GET',path,version])
     const saved = cache.get(key)
-    if (saved) return {...saved,hit:true}
+    if (saved?.served === version) return {...saved,hit:true}
+    if (saved) cache.delete(key)
     const fresh = await request(version)
+    if (fresh.served !== version) {
+      issue()
+      throw new Error('evidence version mismatch')
+    }
     cache.set(key,fresh)
     return {...fresh,hit:false}
   }
@@ -63,7 +68,6 @@ export async function audit(versions, choose, request) {
             if (name === 'probe_endpoint') {
               output = evidence = await lookup(route,version,request)
               tool.setAttributes(evidenceAttrs(evidence))
-              if (evidence.served !== version) issue()
             }
             if (name === 'verify_schema') {
               if (!required || !evidence) throw new Error('incomplete tool inputs')

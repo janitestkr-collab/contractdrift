@@ -45,3 +45,21 @@ for (const versions of [[current,legacy],[legacy,current],[legacy,legacy]]) {
 test('reject an unknown tool without a request',async () => {
   await assert.rejects(audit([current,legacy],async ()=>'other',assert.fail),/tool/)
 })
+
+test('reuse is scoped to client version and wrong fresh evidence cannot poison a retry',async () => {
+  const lookup = evidenceCache()
+  const calls = []
+  const request = async served=>{
+    calls.push(served)
+    return {served,origin:String(calls.length),body:serve(served)}
+  }
+  const first = await lookup(route,current,request)
+  await assert.rejects(lookup(route,legacy,()=>request(current)),/mismatch/)
+  const second = await lookup(route,legacy,request)
+  assert.notEqual(first.origin,second.origin)
+  assert.equal(second.served,legacy)
+  assert.deepEqual(second.body,{duration_s:12.5,duration_ms:12500})
+  assert.equal((await lookup(route,legacy,request)).origin,second.origin)
+  assert.equal((await lookup(route,current,request)).origin,first.origin)
+  assert.equal(calls.length,3)
+})
