@@ -61,7 +61,7 @@ What each command verifies (on the `main` release checkout):
 
 ## Inspect nested receipts offline
 
-The lab adds a standalone verifier on this branch. It checks evidence against a trusted ledger. It does not authenticate that ledger or decide which fields a business contract requires.
+The lab adds a standalone verifier on the `main` release checkout. It checks evidence against a trusted ledger. It does not authenticate that ledger or decide which fields a business contract requires.
 
 ```sh
 npm run verify:adversarial

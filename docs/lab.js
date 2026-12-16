@@ -94,7 +94,7 @@ function renderTurn(index) {
       : turn.hit ? 'Stale hit' : 'Fresh GET'
     const panel = element('div', undefined, 'run')
     const heading = element('h2', title)
-    heading.prepend(element('span', tag))
+    heading.prepend(element('span', tag), ' ')
     panel.append(heading, element('p', 'Origin ' + short(turn.origin) + ' / ' + turn.served, 'meta'))
     panel.append(spanButton(version, index, focus, scale))
     if (downstream.length) {
