@@ -1,6 +1,7 @@
 import { fork } from 'node:child_process'
 import { once } from 'node:events'
 import { audit, verify, route } from './audit.js'
+import { canonicalize } from './verify-ledger.js'
 
 const CURRENT = '2026-current'
 const LEGACY = '2024-legacy'
@@ -76,11 +77,7 @@ function canonicalBody(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     throw new Error('Invalid response body in ledger reconciliation')
   }
-  const ordered = {}
-  for (const key of Object.keys(body).sort()) {
-    ordered[key] = body[key]
-  }
-  return JSON.stringify(ordered)
+  return canonicalize(JSON.stringify(body))
 }
 
 function reconcileLedger(ledger, probeRecords, truthRecords) {
@@ -232,10 +229,16 @@ async function main() {
         headers: { 'X-Client-Contract': version }
       })
       if (!res.ok) throw new Error('API HTTP ' + res.status)
+      // Keep the existing JS object API, but reject ambiguous keys and lossy
+      // conversions before the wire evidence can enter the replay ledger.
+      const raw = await res.text()
+      const exact = canonicalize(raw)
+      const body = JSON.parse(raw)
+      if (canonicalBody(body) !== exact) throw new Error('Lossy response body')
       const record = {
         served: res.headers.get('x-served-contract'),
         origin: res.headers.get('x-origin-id'),
-        body: await res.json()
+        body
       }
       const ledgerEntry = { ...meta, requested: version, ...record }
       if (meta.kind === 'probe') probeRecords.push(ledgerEntry)

@@ -10,7 +10,9 @@
   "scripts": {
     "test": "node --test",
     "audit": "node agent/run.js",
-    "replay": "node agent/replay-demo.js"
+    "replay": "node agent/replay-demo.js",
+    "verify:ledger": "node agent/verify-ledger.js",
+    "verify:adversarial": "node checks/adversarial.js"
   },
   "dependencies": {
     "@sentry/node": "11.27.0"

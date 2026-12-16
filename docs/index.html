@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <title>ContractDrift | Trace diff and mutation lab</title>
+  <meta name="description" content="Inspect two Sentry traces, follow the missing GET and test a contract verifier on edited JSON receipts.">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="lab.css">
+  <script defer src="verifier.js"></script>
+  <script defer src="mutations.js"></script>
+  <script defer src="traces.js"></script>
+  <script defer src="lab.js"></script>
+</head>
+<body>
+  <header>
+    <a href="#trace" class="wordmark">
+      <svg aria-hidden="true" width="32" height="28" viewBox="0 0 32 28" fill="none" stroke="currentColor" stroke-width="2.5">
+        <path d="M1 8h10c6 0 6 12 12 12h8M1 20h10M21 8h10"/>
+      </svg>
+      ContractDrift
+    </a>
+    <nav aria-label="Sections"><a href="#lab">Mutation lab</a><a href="#ledger">Ledger</a></nav>
+  </header>
+  <main>
+    <section id="trace" aria-labelledby="headline">
+      <h1 id="headline">A pass with the wrong receipt.</h1>
+      <p class="lead">One missing GET in Sentry exposed a reused legacy response.</p>
+      <noscript>Turn 2 passed on a 5.069 ms cache hit with legacy origin d8f8bf00. Scoping the key by version restored three downstream spans and origin 445d5a0d. Enable JavaScript to inspect the spans or edit receipts.</noscript>
+      <div id="turns" role="group" aria-label="Select a conversation turn">
+        <button type="button" aria-pressed="false">Turn 1 <span>Legacy</span></button>
+        <button type="button" aria-pressed="true">Turn 2 <span>Current</span></button>
+        <button type="button" aria-pressed="false">Turn 3 <span>Citation</span></button>
+      </div>
+      <div id="comparison" class="pair"></div>
+      <p id="reason" aria-live="polite"></p>
+      <details id="all">
+        <summary>Inspect every span</summary>
+        <div id="spans" class="pair"></div>
+      </details>
+      <details>
+        <summary>Compare the opening prompt and final citation</summary>
+        <div id="bookends"></div>
+      </details>
+    </section>
+
+    <section id="lab" aria-labelledby="fuzzer">
+      <h2 id="fuzzer">Mutation fuzzer</h2>
+      <p>Change the receipt and watch the verifier compare it with a fixed server record. Edits stay in this tab.</p>
+      <div id="presets" role="group" aria-label="Load a receipt">
+        <button type="button" aria-pressed="true">Fresh GET</button>
+        <button type="button" aria-pressed="false">Stale version</button>
+        <button type="button" aria-pressed="false">Nested field</button>
+        <button type="button" aria-pressed="false">Missing origin</button>
+      </div>
+      <div class="pair editor">
+        <div>
+          <label for="receipt">Client receipt</label>
+          <textarea id="receipt" rows="12" spellcheck="false" autocomplete="off" autocapitalize="off" maxlength="16384" aria-describedby="fixture"></textarea>
+        </div>
+        <div>
+          <p id="fixture"></p>
+          <div role="status" aria-atomic="true">
+            <strong id="verdict"></strong>
+            <p id="explanation"></p>
+          </div>
+          <button type="button" id="restore">Restore matching receipt</button>
+          <details><summary>Expected server record</summary><pre id="expected"></pre></details>
+        </div>
+      </div>
+      <div class="stress">
+        <button type="button" id="batch">Run 896 mutations</button>
+        <output id="batch-result">Synthetic flat and nested receipts, plus 128 matching controls.</output>
+      </div>
+    </section>
+
+    <section id="ledger" aria-labelledby="results">
+      <h2 id="results">Replay ledger</h2>
+      <p>The offline replay checks six verdicts per revision. Turn 3 cites Turn 2 and adds no verdict.</p>
+      <table>
+        <thead><tr><th scope="col">Across three scenarios</th><th scope="col">v1</th><th scope="col">v2</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Correct verdicts</th><td>5 / 6</td><td>6 / 6</td></tr>
+          <tr><th scope="row">Supported verdicts</th><td>4 / 6</td><td>6 / 6</td></tr>
+          <tr><th scope="row">Runs with a mismatch</th><td>2 / 3</td><td>0 / 3</td></tr>
+          <tr><th scope="row">Forward probe GETs</th><td>1</td><td>2</td></tr>
+          <tr><th scope="row">Reverse probe GETs</th><td>1</td><td>2</td></tr>
+          <tr><th scope="row">Same-version probe GETs</th><td>1</td><td>1</td></tr>
+        </tbody>
+      </table>
+      <p>All 20 HTTP receipts matched their server rows, including eight probes and twelve independent checks. A real receipt can still belong to the wrong turn.</p>
+      <details>
+        <summary>Capture sources and verification</summary>
+        <p>The trace diff uses two archived reverse runs of <code>GET /v1/builds/42</code>. Each span shows the fields retained by the SDK capture. Tool names follow the recorded call order. Durations use the stored end time minus start time. Both charts share a scale for the selected turn, starting at each probe or citation.</p>
+        <div id="sources"></div>
+        <p>The table reports a separate deterministic local replay. With dependencies installed, run <code>npm run replay</code> and <code>npm run verify:adversarial</code> for the ledger and mutation checks.</p>
+        <p>The verifier assumes a trusted ledger. It checks evidence consistency and cannot authenticate the server.</p>
+      </details>
+    </section>
+  </main>
+  <dialog aria-labelledby="span-title">
+    <form method="dialog"><button autofocus>Close</button></form>
+    <h2 id="span-title"></h2>
+    <p id="timing"></p>
+    <p id="context"></p>
+    <h3>Captured span</h3>
+    <pre id="attributes"></pre>
+    <h3>Turn evidence</h3>
+    <pre id="evidence"></pre>
+  </dialog>
+</body>
+</html>

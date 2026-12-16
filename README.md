@@ -1,5 +1,7 @@
 # ContractDrift
 
+**[Open the trace diff and mutation lab](docs/index.html)** in a browser from this checkout. Select a turn, inspect any captured span or run 896 synthetic mutations against the same verifier used by the CLI. No server or install is required for the page.
+
 **Two contract audits passed. Sentry showed the second reused the wrong response.**
 
 > One endpoint (`GET /v1/builds/42`) serves two client contracts via `X-Client-Contract`: `2026-current` returns `{"duration_ms": 12500}`, while `2024-legacy` also returns `"duration_s": 12.5`. In `v1` (`56ad7a5`), a deliberately specified route-only cache (`'GET ' + path`) reused Turn 1's response across client versions. In `v1-reverse` (`6e5f5e69`), Turn 1 called the server (`10` spans, origin `d8f8bf00`), and Turn 2 returned **`PASS`** with zero exceptions alongside `"Evidence version mismatch."`. Combining Turn 1's `10`-span trace, Turn 2's `5.07 ms` hit (`Trace 93d17a00`, `7` spans, `0` downstream spans) reusing origin `d8f8bf00`, and the server ledger's single traced GET localized the skipped request, while Sentry Conversations tied that reused origin directly back to Turn 1. Scoping the cache key to `['GET', path, version]` in `v2` (`e08d095`) restored **`0 -> 3` downstream spans (`http.client` → `http.server` → `serialize`)** on `Trace 762e7cd6` (`10` spans, fresh origin `445d5a0d`), raised supported verdicts from **4/6 → 6/6**, and dropped completed mismatch events from **2 → 0** while keeping same-version caching intact.
@@ -56,6 +58,31 @@ What each command verifies (on the `main` release checkout):
 2. **`npm test` (`node --test`):** Passes **`10/10` offline tests** on `v2` (`e08d095`, observed `~0.9–3.9 s` Node runner with dependencies present). Includes the cross-version cache regression test (`reuse is scoped to client version and wrong fresh evidence cannot poison a retry`) added in `v2`, which fails with `Missing expected rejection` when applied to `v1` (`56ad7a5`).
 
 ---
+
+## Inspect nested receipts offline
+
+The lab adds a standalone verifier on this branch. It checks evidence against a trusted ledger. It does not authenticate that ledger or decide which fields a business contract requires.
+
+```sh
+npm run verify:adversarial
+npm run verify:ledger -- ledger.json receipts.json
+```
+
+Supply two nonempty UTF-8 JSON arrays. For example, save this server export as `ledger.json`.
+
+```json
+[{"origin":"req-42","version":"build","body":{"metrics":[{"ms":12500,"id":9007199254740993}]}}]
+```
+
+The matching `receipts.json` can reorder keys and use equivalent decimal notation.
+
+```json
+[{"origin":"req-42","requested":"build","served":"build","body":{"metrics":[{"id":9007199254740993,"ms":1.25e4}]}}]
+```
+
+Change the final digit of the ID to `2` to see a rejection at `/receipts/0/body/metrics/0/id`. Exit codes are 0 for a match, 1 for rejection and 2 for usage or file errors. Each HTTP origin must occur exactly once on each side. Both version fields must match the server. Extra envelope metadata is ignored. Every body field counts, including extra fields, array order and types.
+
+Node exports `canonicalize(text)`, `verifyReceipt(rowText, receiptText)` and `verifyLedger(rowsText, receiptsText)` from `agent/verify-ledger.js`. Pass original JSON text to preserve duplicate keys and decimal precision. Object keys sort by UTF-16 code units, duplicate decoded keys fail, and decimals compare exactly with signed zero folded to zero. The canonical encoding is specific to this tool. Limits per input are 1,048,576 UTF-16 units, 256 nesting levels and 128 exponent characters before and after normalization. The existing replay retains its object API and rejects a lossy conversion from the wire.
 
 ## Optional: Live `$0` Local Model + Sentry Developer Free Run
 
