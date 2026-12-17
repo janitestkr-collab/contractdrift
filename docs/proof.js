@@ -24,14 +24,51 @@ globalThis.ContractDriftProof = (() => {
     return typeof value === 'string' && value.trim().length > 0 && value === value.trim()
   }
 
+  function isPlainObject(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+  }
+
+  function canonicalizeValue(value) {
+    if (value === undefined) return undefined
+    if (value === null || typeof value === 'boolean' || typeof value === 'string') {
+      return JSON.stringify(value)
+    }
+    if (typeof value === 'number') {
+      if (!Number.isFinite(value)) return undefined
+      return Object.is(value, -0) ? '0' : JSON.stringify(value)
+    }
+    if (Array.isArray(value)) {
+      const items = []
+      for (const item of value) {
+        const encoded = canonicalizeValue(item)
+        if (encoded === undefined) return undefined
+        items.push(encoded)
+      }
+      return '[' + items.join(',') + ']'
+    }
+    if (isPlainObject(value)) {
+      const keys = Object.keys(value).sort()
+      const pairs = []
+      for (const k of keys) {
+        const encoded = canonicalizeValue(value[k])
+        if (encoded === undefined) return undefined
+        pairs.push(JSON.stringify(k) + ':' + encoded)
+      }
+      return '{' + pairs.join(',') + '}'
+    }
+    return undefined
+  }
+
   function linkedTo(child, parent, trace) {
     return Boolean(
       child &&
       parent &&
+      child !== parent &&
       nonEmptyString(trace) &&
       nonEmptyString(parent.id) &&
       nonEmptyString(child.id) &&
       nonEmptyString(child.parent) &&
+      child.id !== child.parent &&
       child.parent === parent.id &&
       nonEmptyString(parent.trace) &&
       parent.trace === trace &&
@@ -45,34 +82,85 @@ globalThis.ContractDriftProof = (() => {
     const tools = Array.isArray(turn?.tools) ? turn.tools : []
     const trace = nonEmptyString(turn?.trace) ? turn.trace : null
 
-    const root = spans.find(s =>
-      s &&
-      s.op === 'gen_ai.invoke_agent' &&
-      s.parent == null &&
-      nonEmptyString(s.id) &&
+    const spanById = new Map()
+    let hasInvalidSpanIds = false
+    let hasDuplicateSpanIds = false
+    let hasCycle = false
+
+    for (const s of spans) {
+      if (!s || !nonEmptyString(s.id)) {
+        hasInvalidSpanIds = true
+        continue
+      }
+      if (spanById.has(s.id)) {
+        hasDuplicateSpanIds = true
+      } else {
+        spanById.set(s.id, s)
+      }
+      if (s.parent != null && nonEmptyString(s.parent) && s.parent === s.id) {
+        hasCycle = true
+      }
+    }
+
+    if (!hasCycle) {
+      for (const s of spans) {
+        if (!s || !nonEmptyString(s.id)) continue
+        const visiting = new Set([s.id])
+        let parentId = nonEmptyString(s.parent) ? s.parent : null
+        while (parentId) {
+          if (visiting.has(parentId)) {
+            hasCycle = true
+            break
+          }
+          visiting.add(parentId)
+          const parentSpan = spanById.get(parentId)
+          parentId = parentSpan && nonEmptyString(parentSpan.parent) ? parentSpan.parent : null
+        }
+        if (hasCycle) break
+      }
+    }
+
+    const rootMatches = spans.filter(s => s && s.op === 'gen_ai.invoke_agent')
+    const ambiguousRoot = rootMatches.length > 1
+    const singleRoot = rootMatches.length === 1 ? rootMatches[0] : null
+    const root = (
+      singleRoot &&
+      singleRoot.parent == null &&
+      nonEmptyString(singleRoot.id) &&
       trace &&
-      nonEmptyString(s.trace) &&
-      s.trace === trace
-    ) || null
+      nonEmptyString(singleRoot.trace) &&
+      singleRoot.trace === trace
+    ) ? singleRoot : null
 
     const toolSpans = spans.filter(s => s && s.op === 'gen_ai.execute_tool')
-    const probeIndex = tools.indexOf('probe_endpoint')
-    const verifyIndex = tools.indexOf('verify_schema')
+    const probeCount = tools.filter(t => t === 'probe_endpoint').length
+    const verifyCount = tools.filter(t => t === 'verify_schema').length
+    const ambiguousTools = toolSpans.length !== tools.length || probeCount > 1 || verifyCount > 1
+    const probeIndex = !ambiguousTools ? tools.indexOf('probe_endpoint') : -1
+    const verifyIndex = !ambiguousTools ? tools.indexOf('verify_schema') : -1
     const probe = probeIndex >= 0 ? (toolSpans[probeIndex] || null) : null
     const verify = verifyIndex >= 0 ? (toolSpans[verifyIndex] || null) : null
 
     const probeLinkedToRoot = linkedTo(probe, root, trace)
     const verifyLinkedToRoot = linkedTo(verify, root, trace)
 
-    const httpClient = probe
-      ? spans.find(s => s && s.op === 'http.client' && linkedTo(s, probe, trace)) || null
-      : null
-    const httpServer = httpClient
-      ? spans.find(s => s && s.op === 'http.server' && linkedTo(s, httpClient, trace)) || null
-      : null
-    const serialize = httpServer
-      ? spans.find(s => s && s.op === 'serialize' && linkedTo(s, httpServer, trace)) || null
-      : null
+    const httpClientMatches = probe
+      ? spans.filter(s => s && s.op === 'http.client' && linkedTo(s, probe, trace))
+      : []
+    const httpClient = httpClientMatches.length === 1 ? httpClientMatches[0] : null
+
+    const httpServerMatches = httpClient
+      ? spans.filter(s => s && s.op === 'http.server' && linkedTo(s, httpClient, trace))
+      : []
+    const httpServer = httpServerMatches.length === 1 ? httpServerMatches[0] : null
+
+    const serializeMatches = httpServer
+      ? spans.filter(s => s && s.op === 'serialize' && linkedTo(s, httpServer, trace))
+      : []
+    const serialize = serializeMatches.length === 1 ? serializeMatches[0] : null
+
+    const ambiguousDownstream = httpClientMatches.length > 1 || httpServerMatches.length > 1 || serializeMatches.length > 1
+    const ambiguousSpans = ambiguousRoot || ambiguousTools || ambiguousDownstream
 
     const downstream = [httpClient, httpServer, serialize].filter(Boolean)
     const rawDownstream = spans.filter(s => s && DOWNSTREAM_OPS.includes(s.op))
@@ -84,6 +172,8 @@ globalThis.ContractDriftProof = (() => {
       requiredConvSpans.every(s => nonEmptyString(s.conversation) && s.conversation === rootConv) &&
       downstream.every(s => !s.conversation || s.conversation === rootConv)
 
+    const graphValid = !hasInvalidSpanIds && !hasDuplicateSpanIds && !hasCycle && !ambiguousSpans
+
     return {
       root,
       probe,
@@ -93,7 +183,12 @@ globalThis.ContractDriftProof = (() => {
       downstream,
       rawDownstream,
       orphanDownstream,
-      conversation: consistentConv ? rootConv : null
+      conversation: consistentConv ? rootConv : null,
+      hasInvalidSpanIds,
+      hasDuplicateSpanIds,
+      hasCycle,
+      ambiguousSpans,
+      graphValid
     }
   }
 
@@ -146,13 +241,34 @@ globalThis.ContractDriftProof = (() => {
     const reasons = []
     const addReason = code => { if (!reasons.includes(code)) reasons.push(code) }
 
+    const turnLinks = [l1, l2, l3]
+    if (turnLinks.some(l => l.hasDuplicateSpanIds)) addReason('duplicate-span-id')
+    if (turnLinks.some(l => l.hasCycle)) addReason('span-cycle')
+    if (turnLinks.some(l => l.hasInvalidSpanIds)) addReason('invalid-span-id')
+    if (turnLinks.some(l => l.ambiguousSpans)) addReason('ambiguous-span-binding')
+
     const hasOrigin = nonEmptyString(t2.origin) && nonEmptyString(t3.origin)
     if (!hasOrigin) addReason('missing-origin')
     else if (t3.origin !== t2.origin) addReason('citation-mismatch')
 
-    const citationOriginValid = Boolean(
+    const t2BodyCanon = canonicalizeValue(t2.body)
+    const t3BodyCanon = canonicalizeValue(t3.body)
+    const citationReceiptMatchesT2 = Boolean(
       hasOrigin &&
       t3.origin === t2.origin &&
+      nonEmptyString(t2.version) &&
+      nonEmptyString(t3.version) &&
+      t3.version === t2.version &&
+      nonEmptyString(t2.served) &&
+      nonEmptyString(t3.served) &&
+      t3.served === t2.served &&
+      t2BodyCanon !== undefined &&
+      t3BodyCanon !== undefined &&
+      t3BodyCanon === t2BodyCanon
+    )
+
+    const citationOriginValid = Boolean(
+      citationReceiptMatchesT2 &&
       l3.verify &&
       nonEmptyString(l3.verify.origin) &&
       l3.verify.origin === t3.origin &&
@@ -205,7 +321,8 @@ globalThis.ContractDriftProof = (() => {
     }
 
     let verifierResult = null
-    if (serverRow && hasOrigin && citationOriginValid && conversationValid) {
+    const allGraphsValid = turnLinks.every(l => l.graphValid)
+    if (serverRow && hasOrigin && citationOriginValid && conversationValid && allGraphsValid) {
       const ledgerJSON = JSON.stringify({
         origin: serverRow.origin,
         version: serverRow.version,
@@ -264,6 +381,21 @@ globalThis.ContractDriftProof = (() => {
       }
     }
 
+    const hitIsBool = typeof t2.hit === 'boolean'
+    const spanHitConsistent = hitIsBool && [l2.root, l2.probe, l2.verify]
+      .filter(Boolean)
+      .every(s => s.hit === undefined || s.hit === t2.hit)
+    const cacheSpanConsistent = hitIsBool && (
+      (t2.hit === true && l2.rawDownstream.length === 0) ||
+      (t2.hit === false && l2.rawDownstream.length === 3)
+    )
+    const cacheOriginConsistent = !serverRow || originTurnIndex < 0 || (
+      t2.hit === true ? originTurnIndex === 0 : originTurnIndex === 1
+    )
+    if (!hitIsBool || !spanHitConsistent || !cacheSpanConsistent || !cacheOriginConsistent) {
+      addReason('contradictory-cache-evidence')
+    }
+
     let verdict = 'UNKNOWN'
     let rootCause = 'unknown'
     let code = verifierResult ? (verifierResult.ok ? 'ok' : verifierResult.code) : null
@@ -272,23 +404,23 @@ globalThis.ContractDriftProof = (() => {
 
     if (reasons.length === 0 && verifierResult) {
       if (verifierResult.ok) {
-        if (originTurnIndex === 1 && l2.downstream.length === 3) {
+        if (originTurnIndex === 1 && t2.hit === false && l2.downstream.length === 3) {
           verdict = 'SUPPORTED'
           rootCause = 'fresh-request-verified'
         } else if (originTurnIndex === 0 && t2.hit === true && l2.downstream.length === 0) {
           verdict = 'SUPPORTED'
           rootCause = 'valid-same-version-cache-hit'
         } else {
-          addReason('ambiguous-span-state')
+          addReason('contradictory-cache-evidence')
         }
       } else if (verifierResult.code === 'version-drift' && originTurnIndex === 0 && t2.hit === true && l2.downstream.length === 0) {
         verdict = 'REJECTED'
         rootCause = 'stale-cache-reuse'
-      } else if (originTurnIndex === 1 && l2.downstream.length === 3) {
+      } else if (originTurnIndex === 1 && t2.hit === false && l2.downstream.length === 3) {
         verdict = 'REJECTED'
         rootCause = verifierResult.code === 'version-drift' ? 'server-version-mismatch' : verifierResult.code
       } else {
-        addReason('ambiguous-span-state')
+        addReason('contradictory-cache-evidence')
       }
     }
 
@@ -305,7 +437,7 @@ globalThis.ContractDriftProof = (() => {
       requested: t2.version,
       served: t2.served,
       serverVersion: serverRow ? serverRow.version : null,
-      hit: Boolean(t2.hit),
+      hit: hitIsBool ? t2.hit : null,
       pass: Boolean(t2.pass),
       durationMs: t2.body && typeof t2.body.duration_ms === 'number' ? t2.body.duration_ms : null,
       linkedDownstreamCount: l2.downstream.length,

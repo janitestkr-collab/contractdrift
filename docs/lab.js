@@ -77,18 +77,32 @@ function label(turn, span) {
   return turn.tools[turn.spans.filter(s => s.op === span.op).findIndex(s => s.id === span.id)]
 }
 
+function clearDialog() {
+  const dlg = $('dialog')
+  if (dlg) {
+    if (dlg.open && typeof dlg.close === 'function') dlg.close()
+    else dlg.open = false
+    dlg.scrollTop = 0
+  }
+  $('#span-title').textContent = ''
+  $('#timing').textContent = ''
+  $('#context').textContent = ''
+  $('#attributes').textContent = ''
+  $('#evidence').textContent = ''
+}
+
 function inspect(version, index, span, blind) {
   const turn = runs[version].turns[index]
   if (blind) {
     $('#span-title').textContent = 'Candidate ' + blind.label + ' / ' + label(turn, span)
     $('#timing').textContent = 'Turn ' + (index + 1) + '  /  ' + duration(span) + '  /  starts +' +
       ((span.start - turn.spans[0].start) * 1000).toFixed(3) + ' ms'
-    $('#context').textContent = 'Blind A/B inspection. Revision labels and final answers stay hidden until you choose or reveal.'
-    $('#attributes').textContent = pretty(span)
+    $('#context').textContent = 'Blind A/B inspection. Revision labels and real IDs stay hidden until you choose or reveal.'
+    $('#attributes').textContent = pretty(blind.aliases.span(span))
     const evidence = {
       question: turn.question,
       requested: turn.version,
-      origin: turn.origin,
+      origin: turn.origin ? blind.aliases.origin(turn.origin) : turn.origin,
       hit: turn.hit,
       pass: turn.pass,
       body: turn.body
@@ -292,6 +306,7 @@ function syncBlindMode() {
   const summary = $('#trace-spoiler-summary')
   if (blind) {
     clearWalkthrough()
+    clearDialog()
     spoiler.open = false
     summary.textContent = 'Annotated walkthrough (spoilers hidden during blind verdict)'
   } else {
@@ -389,6 +404,98 @@ function describeMaskBanner(evaluation) {
   return ''
 }
 
+function buildBlindAliases(evaluation) {
+  const originMap = new Map()
+  let nextOrigin = 1
+  const aliasOrigin = value => {
+    if (typeof value !== 'string' || !value.trim()) return value
+    if (!originMap.has(value)) originMap.set(value, 'origin-' + nextOrigin++)
+    return originMap.get(value)
+  }
+
+  return evaluation.slots.map(slot => {
+    const tag = slot.label.toLowerCase()
+    const run = slot.maskedRun
+    const traceMap = new Map()
+    const convMap = new Map()
+    const spanMap = new Map()
+    let extraTrace = 1
+    let extraConv = 1
+    let nextSpan = 1
+
+    const registerTrace = (value, preferred) => {
+      if (typeof value !== 'string' || !value.trim()) return value
+      if (!traceMap.has(value)) {
+        traceMap.set(value, preferred || ('trace-' + tag + '-' + extraTrace++))
+      }
+      return traceMap.get(value)
+    }
+
+    const aliasTrace = value => registerTrace(value)
+
+    const aliasConv = value => {
+      if (typeof value !== 'string' || !value.trim()) return value
+      if (!convMap.has(value)) {
+        convMap.set(value, extraConv === 1 ? 'conv-' + tag : 'conv-' + tag + '-' + extraConv)
+        extraConv++
+      }
+      return convMap.get(value)
+    }
+
+    const aliasSpanId = value => {
+      if (typeof value !== 'string' || !value.trim()) return value
+      if (!spanMap.has(value)) spanMap.set(value, 'span-' + tag + '-' + nextSpan++)
+      return spanMap.get(value)
+    }
+
+    const t1 = run.turns?.[0]
+    const t2 = run.turns?.[1]
+    const t3 = run.turns?.[2]
+
+    if (t2?.trace) registerTrace(t2.trace, 'trace-' + tag)
+    if (t1?.trace) registerTrace(t1.trace, 'trace-' + tag + '-t1')
+    if (t3?.trace) registerTrace(t3.trace, 'trace-' + tag + '-t3')
+
+    if (t1?.origin) aliasOrigin(t1.origin)
+    if (t2?.origin) aliasOrigin(t2.origin)
+    if (t3?.origin) aliasOrigin(t3.origin)
+    for (const row of (run.ledger || [])) {
+      if (row?.origin) aliasOrigin(row.origin)
+      if (row?.trace) aliasTrace(row.trace)
+    }
+    for (const turn of (run.turns || [])) {
+      for (const s of (turn?.spans || [])) {
+        if (!s) continue
+        if (s.trace) aliasTrace(s.trace)
+        if (s.conversation) aliasConv(s.conversation)
+        if (s.origin) aliasOrigin(s.origin)
+        if (s.id) aliasSpanId(s.id)
+      }
+      for (const s of (turn?.spans || [])) {
+        if (s?.parent) aliasSpanId(s.parent)
+      }
+    }
+
+    const aliasSpan = span => {
+      const out = structuredClone(span)
+      if (out.trace !== undefined) out.trace = aliasTrace(out.trace)
+      if (out.id !== undefined) out.id = aliasSpanId(out.id)
+      if (out.parent !== undefined) out.parent = aliasSpanId(out.parent)
+      if (out.conversation !== undefined) out.conversation = aliasConv(out.conversation)
+      if (out.origin !== undefined) out.origin = aliasOrigin(out.origin)
+      return out
+    }
+
+    return {
+      origin: aliasOrigin,
+      trace: aliasTrace,
+      conv: aliasConv,
+      spanId: aliasSpanId,
+      span: aliasSpan
+    }
+  })
+}
+
 function renderVerdict() {
   const orderedRuns = abState.order.map(index => runs[index])
   const evaluation = proofApi.evaluatePair(orderedRuns, {
@@ -398,6 +505,7 @@ function renderVerdict() {
   const masked = abState.hideLedger || abState.breakParentLink
   const bothConclusive = evaluation.unknownCount === 0 &&
     evaluation.slots.every(slot => slot.proof.verdict === 'SUPPORTED' || slot.proof.verdict === 'REJECTED')
+  const blindAliases = abState.revealed ? null : buildBlindAliases(evaluation)
 
   $('#refute-ledger').setAttribute('aria-pressed', abState.hideLedger)
   $('#refute-parent').setAttribute('aria-pressed', abState.breakParentLink)
@@ -421,7 +529,8 @@ function renderVerdict() {
     const t3 = run.turns[2]
     const proof = slot.proof
     const isUnknown = proof.verdict === 'UNKNOWN'
-    const blind = abState.revealed ? null : { label: slot.label, hideLedger: abState.hideLedger }
+    const aliases = blindAliases ? blindAliases[pos] : null
+    const blind = aliases ? { label: slot.label, hideLedger: abState.hideLedger, aliases } : null
 
     const card = element('article', undefined, 'candidate' + (masked || isUnknown ? ' is-masked' : ''))
     const head = element('div', undefined, 'candidate-head')
@@ -446,13 +555,18 @@ function renderVerdict() {
 
     const focus = proof.links.t2.probe
     const convSource = proof.conversation || t3.spans?.[0]?.conversation || ''
+    const displayTrace = id => (aliases ? aliases.trace(id) : short(id))
+    const displayShortOrigin = id => (aliases ? aliases.origin(id) : short(id))
+    const displayFullOrigin = id => (aliases ? aliases.origin(id) : id)
+    const displayConv = id => (aliases ? aliases.conv(id) : short(id))
+
     const facts = element('dl', undefined, 'facts')
     addFact(facts, 'Requested', t2.version)
     addFact(facts, 'duration_ms', String(t2.body.duration_ms))
-    addFact(facts, 'Turn 2 trace', short(t2.trace) + ' (' + t2.spans.length + ' spans)')
+    addFact(facts, 'Turn 2 trace', displayTrace(t2.trace) + ' (' + t2.spans.length + ' spans)')
     addFact(facts, 'Turn 2 probe', (focus ? duration(focus) : 'missing span') + ' · cache.hit: ' + String(t2.hit))
-    addFact(facts, 'Turn 3 cites', 'origin ' + (t3.origin ? short(t3.origin) : 'missing') + ' (conv ' + (convSource ? short(convSource) : 'missing') + ')')
-    addFact(facts, 'Turn 1 receipt', (t1.origin ? short(t1.origin) : 'missing') + ' (' + t1.version + ')')
+    addFact(facts, 'Turn 3 cites', 'origin ' + (t3.origin ? displayShortOrigin(t3.origin) : 'missing') + ' (conv ' + (convSource ? displayConv(convSource) : 'missing') + ')')
+    addFact(facts, 'Turn 1 receipt', (t1.origin ? displayShortOrigin(t1.origin) : 'missing') + ' (' + t1.version + ')')
     card.append(facts)
 
     const traceBox = element('div', undefined, 'candidate-trace')
@@ -485,9 +599,9 @@ function renderVerdict() {
     } else {
       const originLabel = abState.breakParentLink
         ? 'parent links masked (root cause: UNKNOWN)'
-        : proof.originTurn ? 'Turn ' + proof.originTurn + ' trace ' + short(proof.originTrace) : 'untraced (root cause: UNKNOWN)'
+        : proof.originTurn ? 'Turn ' + proof.originTurn + ' trace ' + displayTrace(proof.originTrace) : 'untraced (root cause: UNKNOWN)'
       ledgerBox.append(
-        element('p', 'Origin: ' + proof.serverRow.origin),
+        element('p', 'Origin: ' + displayFullOrigin(proof.serverRow.origin)),
         element('p', 'Server version: ' + proof.serverRow.version + ' · ' + originLabel),
         element('p', 'Server body: ' + JSON.stringify(proof.serverRow.body))
       )
@@ -540,19 +654,35 @@ function renderVerdict() {
     const proof = slot.proof
     const box = element('div', undefined, 'reveal-card' + (masked || proof.verdict === 'UNKNOWN' ? ' is-masked' : ''))
     box.append(element('h4', 'Candidate ' + slot.label + ' · v' + (runIndex + 1) + ' · ' + proof.verdict))
+    const cacheLabel = proof.hit === true ? 'cache hit' : proof.hit === false ? 'cache miss' : 'cache state unknown'
+    const downstreamDetail = proof.linkedDownstreamCount > 0
+      ? proof.linkedDownstreamCount + ' linked spans: ' + proof.chain.downstreamOps.join(' -> ')
+      : '0 linked child spans'
     if (proof.verdict === 'UNKNOWN') {
       const unknownDetail = masked
         ? 'UNKNOWN (masked: ' + proof.reasons.join(', ') + '). Missing spans alone never prove a cache defect without both the server ledger and intact parent/id span links.'
         : 'UNKNOWN (unmasked evidence failure: ' + proof.reasons.join(', ') + '). Cannot prove root cause or grade this trace until evidence is complete and consistent.'
       box.append(element('p', unknownDetail, 'reveal-chain'))
     } else if (proof.verdict === 'REJECTED') {
+      if (proof.reusedFromTurn) {
+        box.append(
+          element('p', 'T3 (' + short(proof.chain.t3Trace) + ') -> T2 (' + short(proof.trace) + ', ' + cacheLabel + ', ' + downstreamDetail + ') -> T1 (' + short(proof.originTrace) + ', ' + proof.originLinkedDownstreamCount + ' linked spans).', 'reveal-chain'),
+          element('p', 'Reused Turn ' + proof.reusedFromTurn + ' legacy receipt ' + short(proof.origin) + '. verifyReceipt returned ' + proof.code + ' (requested ' + proof.requested + ', server served ' + proof.serverVersion + ').')
+        )
+      } else {
+        box.append(
+          element('p', 'T3 (' + short(proof.chain.t3Trace) + ') -> T2 (' + short(proof.trace) + ', ' + cacheLabel + ', ' + downstreamDetail + ').', 'reveal-chain'),
+          element('p', 'Turn ' + proof.originTurn + ' receipt ' + short(proof.origin) + '. verifyReceipt returned ' + proof.code + ' (requested ' + proof.requested + ', server served ' + proof.serverVersion + ').')
+        )
+      }
+    } else if (proof.hit === true) {
       box.append(
-        element('p', 'T3 (' + short(proof.chain.t3Trace) + ') -> T2 (' + short(proof.trace) + ', cache hit, 0 linked child spans) -> T1 (' + short(proof.originTrace) + ', ' + proof.originLinkedDownstreamCount + ' linked spans).', 'reveal-chain'),
-        element('p', 'Reused Turn ' + proof.reusedFromTurn + ' legacy receipt ' + short(proof.origin) + '. verifyReceipt returned ' + proof.code + ' (requested ' + proof.requested + ', server served ' + proof.serverVersion + ').')
+        element('p', 'T3 (' + short(proof.chain.t3Trace) + ') -> T2 (' + short(proof.trace) + ', ' + cacheLabel + ', ' + downstreamDetail + ') -> T1 (' + short(proof.originTrace) + ', ' + proof.originLinkedDownstreamCount + ' linked spans).', 'reveal-chain'),
+        element('p', 'Reused matching Turn ' + proof.reusedFromTurn + ' receipt ' + short(proof.origin) + '. verifyReceipt returned ok (requested ' + proof.requested + ', server row matched ' + proof.serverVersion + ').')
       )
     } else {
       box.append(
-        element('p', 'T3 (' + short(proof.chain.t3Trace) + ') -> T2 (' + short(proof.trace) + ', miss, ' + proof.linkedDownstreamCount + ' linked spans: ' + proof.chain.downstreamOps.join(' -> ') + ').', 'reveal-chain'),
+        element('p', 'T3 (' + short(proof.chain.t3Trace) + ') -> T2 (' + short(proof.trace) + ', ' + cacheLabel + ', ' + downstreamDetail + ').', 'reveal-chain'),
         element('p', 'Fresh Turn ' + proof.originTurn + ' receipt ' + short(proof.origin) + '. verifyReceipt returned ok (requested ' + proof.requested + ', server row matched ' + proof.serverVersion + ').')
       )
     }
@@ -571,6 +701,7 @@ function renderVerdict() {
   retryBtn.addEventListener('click', () => {
     abState.revealed = false
     abState.pickedRunIndex = null
+    clearDialog()
     renderVerdict()
   })
   const walkthroughBtn = element('button', 'Open annotated walkthrough')

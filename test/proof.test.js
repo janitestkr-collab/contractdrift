@@ -283,6 +283,7 @@ function createLabHarness({ hash = '#verdict', runsOverride = null, randomValue 
     click() { this.dispatch('click') }
     scrollIntoView() {}
     showModal() { this.open = true }
+    close() { this.open = false }
   }
 
   const bySelector = new Map()
@@ -675,4 +676,314 @@ test('never grade UNKNOWN picks (masked or unmasked evidence failure) as Correct
   assert.ok(!unmaskedPair.includes('REJECTED · null'))
   assert.ok(unmaskedReveal.includes('UNKNOWN — Inconclusive (restore evidence or check unmasked failure)'))
   assert.doesNotMatch(unmaskedReveal, /\b(Correct|Incorrect)\b/)
+})
+
+test('locked #verdict uses consistent opaque aliases across cards, ledger, and dialog, and Reset clears dialog', () => {
+  const realHexTokens = [
+    '445d5a0d', 'd8f8bf00', 'e45742b8',
+    '762e7cd6', '93d17a00', 'ba2b084b', 'e5d83e9c', '635c835a', 'c77e3fca',
+    '6e5f5e69', 'a96e4b68',
+    'af723853', 'afa4ef66', '9f7178e7', '8864e71a'
+  ]
+
+  // randomValue 0.25 -> order = [0, 1] -> Candidate A = v1, Candidate B = v2
+  const h = createLabHarness({ hash: '#verdict', randomValue: 0.25 })
+
+  // Full page DOM while locked must contain zero real origin/trace/conversation/span hex IDs
+  const initialBodyDump = h.collectSubtreeDump(h.body)
+  for (const token of realHexTokens) {
+    assert.ok(!initialBodyDump.includes(token), 'locked DOM leaked real hex ID: ' + token)
+  }
+
+  // Opaque aliases preserve citation-to-ledger matching
+  const cards = h.el('#ab-pair').children
+  assert.equal(cards.length, 2)
+  const cardADump = h.collectSubtreeDump(cards[0])
+  const cardBDump = h.collectSubtreeDump(cards[1])
+  assert.ok(cardADump.includes('trace-a (7 spans)'))
+  assert.ok(cardADump.includes('origin origin-1 (conv conv-a)'))
+  assert.ok(cardADump.includes('Origin: origin-1'))
+  assert.ok(cardADump.includes('Turn 1 trace trace-a-t1'))
+  assert.ok(cardBDump.includes('trace-b (10 spans)'))
+  assert.ok(cardBDump.includes('origin origin-3 (conv conv-b)'))
+  assert.ok(cardBDump.includes('origin-2 (2024-legacy)'))
+  assert.ok(cardBDump.includes('Origin: origin-3'))
+  assert.ok(cardBDump.includes('Turn 2 trace trace-b'))
+
+  // Inspecting a candidate span while locked must also use opaque aliases and leak zero hex IDs
+  let candidateBProbeBtn = null
+  h.walkElements(cards[1], el => {
+    if (!candidateBProbeBtn && el.tagName === 'BUTTON' && el.getAttribute('aria-label')?.includes('probe_endpoint')) {
+      candidateBProbeBtn = el
+    }
+  })
+  assert.ok(candidateBProbeBtn)
+  candidateBProbeBtn.click()
+  assert.equal(h.el('dialog').open, true)
+  const lockedDialogDump = h.collectSubtreeDump(h.el('dialog'))
+  assert.ok(lockedDialogDump.includes('Candidate B / probe_endpoint'))
+  assert.ok(lockedDialogDump.includes('origin-3'))
+  assert.ok(lockedDialogDump.includes('trace-b'))
+  assert.ok(lockedDialogDump.includes('conv-b'))
+  assert.ok(lockedDialogDump.includes('span-b-'))
+  for (const token of realHexTokens) {
+    assert.ok(!lockedDialogDump.includes(token), 'locked dialog leaked real hex ID: ' + token)
+  }
+  h.el('dialog').close()
+
+  // Swapping A/B re-keys aliases by blinded order and clears stale dialog
+  h.el('#swap-ab').click()
+  assert.equal(h.el('#span-title').textContent, '')
+  assert.equal(h.el('#attributes').textContent, '')
+  const swappedCardADump = h.collectSubtreeDump(h.el('#ab-pair').children[0])
+  assert.ok(swappedCardADump.includes('trace-a (10 spans)'))
+  assert.ok(swappedCardADump.includes('Origin: origin-2'))
+  const swappedBodyDump = h.collectSubtreeDump(h.body)
+  for (const token of realHexTokens) {
+    assert.ok(!swappedBodyDump.includes(token), 'swapped locked DOM leaked real hex ID: ' + token)
+  }
+
+  // Reveal restores real IDs; inspecting v2 probe populates dialog with v2 and 762e7cd6
+  h.el('#pick-reveal').click()
+  const revealedPairDump = h.collectSubtreeDump(h.el('#ab-pair'))
+  assert.ok(revealedPairDump.includes('445d5a0d'))
+  assert.ok(revealedPairDump.includes('d8f8bf00'))
+  assert.ok(revealedPairDump.includes('762e7cd6'))
+  assert.ok(revealedPairDump.includes('93d17a00'))
+
+  let v2ProbeBtn = null
+  h.walkElements(h.el('#ab-pair').children[0], el => {
+    if (!v2ProbeBtn && el.tagName === 'BUTTON' && el.getAttribute('aria-label')?.includes('Inspect v2 probe_endpoint')) {
+      v2ProbeBtn = el
+    }
+  })
+  assert.ok(v2ProbeBtn)
+  v2ProbeBtn.click()
+  assert.ok(h.el('#span-title').textContent.includes('v2 / probe_endpoint'))
+  assert.ok(h.el('#attributes').textContent.includes('762e7cd6'))
+  assert.ok(h.el('#evidence').textContent.includes('445d5a0d'))
+  h.el('dialog').close()
+
+  // Reset re-locks blindness AND clears inspection dialog contents completely
+  let resetBtn = null
+  h.walkElements(h.el('#ab-reveal'), el => {
+    if (el.tagName === 'BUTTON' && el.textContent === 'Reset selection') resetBtn = el
+  })
+  assert.ok(resetBtn)
+  resetBtn.click()
+
+  assert.equal(h.el('dialog').open, false)
+  assert.equal(h.el('#span-title').textContent, '')
+  assert.equal(h.el('#timing').textContent, '')
+  assert.equal(h.el('#context').textContent, '')
+  assert.equal(h.el('#attributes').textContent, '')
+  assert.equal(h.el('#evidence').textContent, '')
+
+  const postResetBodyDump = h.collectSubtreeDump(h.body)
+  assert.doesNotMatch(h.collectSubtreeDump(h.el('dialog')), /\bv[12]\b/i)
+  for (const token of realHexTokens) {
+    assert.ok(!postResetBodyDump.includes(token), 'post-reset locked DOM leaked real hex ID: ' + token)
+  }
+})
+
+test('rejects self-loop spans, cycles, duplicate span IDs, and ambiguous tool/root/HTTP bindings as UNKNOWN', () => {
+  // 1. Self-loop sharing root ID on T3 verify_schema (both v1 and v2)
+  for (const baseRun of [v1Run, v2Run]) {
+    const selfLoopRoot = structuredClone(baseRun)
+    const t3Verify = selfLoopRoot.turns[2].spans.find(s => s.op === 'gen_ai.execute_tool')
+    t3Verify.id = t3Verify.parent
+    const res = proof.evaluateRun(selfLoopRoot)
+    assert.equal(res.verdict, 'UNKNOWN')
+    assert.ok(res.reasons.includes('duplicate-span-id'))
+    assert.ok(res.reasons.includes('span-cycle'))
+    assert.ok(res.reasons.includes('broken-parent-link'))
+  }
+
+  // 2. Pure self-loop with fresh span ID
+  const pureSelfLoop = structuredClone(v2Run)
+  const v2T3Verify = pureSelfLoop.turns[2].spans.find(s => s.op === 'gen_ai.execute_tool')
+  v2T3Verify.id = 'selfloop00000001'
+  v2T3Verify.parent = 'selfloop00000001'
+  const resPure = proof.evaluateRun(pureSelfLoop)
+  assert.equal(resPure.verdict, 'UNKNOWN')
+  assert.ok(resPure.reasons.includes('span-cycle'))
+
+  // 3. Multi-hop cycle between two non-tool chat spans
+  const twoCycle = structuredClone(v2Run)
+  const chats = twoCycle.turns[1].spans.filter(s => s.op === 'gen_ai.chat')
+  chats[0].parent = chats[1].id
+  chats[1].parent = chats[0].id
+  const resCycle = proof.evaluateRun(twoCycle)
+  assert.equal(resCycle.verdict, 'UNKNOWN')
+  assert.ok(resCycle.reasons.includes('span-cycle'))
+
+  // 4. Appended duplicate verify_schema span with SAME ID and conflicting origin (both v1 and v2)
+  for (const baseRun of [v1Run, v2Run]) {
+    const dupVerifySameId = structuredClone(baseRun)
+    const origVerify = dupVerifySameId.turns[2].spans.find(s => s.op === 'gen_ai.execute_tool')
+    dupVerifySameId.turns[2].spans.push({
+      ...structuredClone(origVerify),
+      origin: 'ffffffff-ffff-ffff-ffff-ffffffffffff'
+    })
+    const res = proof.evaluateRun(dupVerifySameId)
+    assert.equal(res.verdict, 'UNKNOWN')
+    assert.ok(res.reasons.includes('duplicate-span-id'))
+    assert.ok(res.reasons.includes('ambiguous-span-binding'))
+  }
+
+  // 5. Appended second verify_schema span with DISTINCT ID and conflicting origin
+  const extraVerifyDistinctId = structuredClone(v2Run)
+  const origV2Verify = extraVerifyDistinctId.turns[2].spans.find(s => s.op === 'gen_ai.execute_tool')
+  extraVerifyDistinctId.turns[2].spans.push({
+    ...structuredClone(origV2Verify),
+    id: 'extra00000000001',
+    origin: 'ffffffff-ffff-ffff-ffff-ffffffffffff'
+  })
+  const resExtraVerify = proof.evaluateRun(extraVerifyDistinctId)
+  assert.equal(resExtraVerify.verdict, 'UNKNOWN')
+  assert.ok(resExtraVerify.reasons.includes('ambiguous-span-binding'))
+
+  // 6. Ambiguous duplicate http.client span linked to probe_endpoint
+  const dupHttp = structuredClone(v2Run)
+  const origHttp = dupHttp.turns[1].spans.find(s => s.op === 'http.client')
+  dupHttp.turns[1].spans.push({
+    ...structuredClone(origHttp),
+    id: 'extrahttp0000001'
+  })
+  const resDupHttp = proof.evaluateRun(dupHttp)
+  assert.equal(resDupHttp.verdict, 'UNKNOWN')
+  assert.ok(resDupHttp.reasons.includes('ambiguous-span-binding'))
+
+  // 7. Ambiguous duplicate root span
+  const dupRoot = structuredClone(v2Run)
+  const origRoot = dupRoot.turns[1].spans.find(s => s.op === 'gen_ai.invoke_agent')
+  dupRoot.turns[1].spans.push({
+    ...structuredClone(origRoot),
+    id: 'extraroot0000001'
+  })
+  const resDupRoot = proof.evaluateRun(dupRoot)
+  assert.equal(resDupRoot.verdict, 'UNKNOWN')
+  assert.ok(resDupRoot.reasons.includes('ambiguous-span-binding'))
+})
+
+test('rejects T3 cited receipt mismatched against T2 payload or served version as UNKNOWN', () => {
+  let verifierCalls = 0
+  const spy = {
+    verifyReceipt(a, b) {
+      verifierCalls++
+      return globalThis.ContractDrift.verifyReceipt(a, b)
+    }
+  }
+
+  // Altered v2 T3.body.duration_ms (999 vs 12500)
+  const alteredBody = structuredClone(v2Run)
+  alteredBody.turns[2].body.duration_ms = 999
+  const rBody = proof.evaluateRun(alteredBody, spy)
+  assert.equal(rBody.verdict, 'UNKNOWN')
+  assert.ok(rBody.reasons.includes('citation-mismatch'))
+
+  // Altered v2 T3.served ("other" vs "2026-current")
+  const alteredServed = structuredClone(v2Run)
+  alteredServed.turns[2].served = 'other'
+  const rServed = proof.evaluateRun(alteredServed, spy)
+  assert.equal(rServed.verdict, 'UNKNOWN')
+  assert.ok(rServed.reasons.includes('citation-mismatch'))
+
+  // Altered v2 T3.version
+  const alteredVersion = structuredClone(v2Run)
+  alteredVersion.turns[2].version = '2024-legacy'
+  const rVersion = proof.evaluateRun(alteredVersion, spy)
+  assert.equal(rVersion.verdict, 'UNKNOWN')
+  assert.ok(rVersion.reasons.includes('citation-mismatch'))
+
+  // Missing T3.body
+  const missingBody = structuredClone(v2Run)
+  delete missingBody.turns[2].body
+  const rMissingBody = proof.evaluateRun(missingBody, spy)
+  assert.equal(rMissingBody.verdict, 'UNKNOWN')
+  assert.ok(rMissingBody.reasons.includes('citation-mismatch'))
+
+  // Altered v1 T3.body.duration_s
+  const alteredV1 = structuredClone(v1Run)
+  alteredV1.turns[2].body.duration_s = 99.9
+  const rV1 = proof.evaluateRun(alteredV1, spy)
+  assert.equal(rV1.verdict, 'UNKNOWN')
+  assert.ok(rV1.reasons.includes('citation-mismatch'))
+
+  // None of the mismatched citations may invoke verifyReceipt
+  assert.equal(verifierCalls, 0)
+
+  // Equivalent T3.body with reordered keys remains valid via canonical comparison
+  const reorderedKeys = structuredClone(v1Run)
+  reorderedKeys.turns[2].body = { duration_s: 12.5, duration_ms: 12500 }
+  const rReordered = proof.evaluateRun(reorderedKeys)
+  assert.equal(rReordered.verdict, 'REJECTED')
+  assert.equal(rReordered.rootCause, 'stale-cache-reuse')
+})
+
+test('rejects contradictory T2 cache hit vs downstream spans as UNKNOWN and renders reveal from verified hit state', () => {
+  // Flip only v2 T2.hit to true while 3 downstream spans exist
+  const v2FlippedHit = structuredClone(v2Run)
+  v2FlippedHit.turns[1].hit = true
+  const rFlipped = proof.evaluateRun(v2FlippedHit)
+  assert.equal(rFlipped.verdict, 'UNKNOWN')
+  assert.ok(rFlipped.reasons.includes('contradictory-cache-evidence'))
+
+  // Flip v2 T2.hit AND T2 span hit attributes to true while 3 downstream spans still exist
+  const v2AllFlipped = structuredClone(v2Run)
+  v2AllFlipped.turns[1].hit = true
+  for (const s of v2AllFlipped.turns[1].spans) {
+    if ('hit' in s) s.hit = true
+  }
+  const rAllFlipped = proof.evaluateRun(v2AllFlipped)
+  assert.equal(rAllFlipped.verdict, 'UNKNOWN')
+  assert.ok(rAllFlipped.reasons.includes('contradictory-cache-evidence'))
+
+  // Flip v1 T2.hit to false while 0 downstream spans exist
+  const v1FlippedMiss = structuredClone(v1Run)
+  v1FlippedMiss.turns[1].hit = false
+  const rV1Miss = proof.evaluateRun(v1FlippedMiss)
+  assert.equal(rV1Miss.verdict, 'UNKNOWN')
+  assert.ok(rV1Miss.reasons.includes('contradictory-cache-evidence'))
+
+  // Same-version hit claiming hit: false with 0 downstream spans must also return UNKNOWN
+  const sameBadHit = buildSameVersionHitRun()
+  sameBadHit.turns[1].hit = false
+  const rSameBad = proof.evaluateRun(sameBadHit)
+  assert.equal(rSameBad.verdict, 'UNKNOWN')
+  assert.ok(rSameBad.reasons.includes('contradictory-cache-evidence'))
+
+  // Missing T2.hit must return UNKNOWN with null hit (not coerced to false)
+  const missingHit = structuredClone(v2Run)
+  delete missingHit.turns[1].hit
+  const rMissingHit = proof.evaluateRun(missingHit)
+  assert.equal(rMissingHit.verdict, 'UNKNOWN')
+  assert.equal(rMissingHit.hit, null)
+  assert.ok(rMissingHit.reasons.includes('contradictory-cache-evidence'))
+
+  // Reveal panel renders verified hit state (never hardcodes "miss" for SUPPORTED same-version cache hit)
+  const hSame = createLabHarness({
+    hash: '#verdict',
+    runsOverride: [structuredClone(v1Run), buildSameVersionHitRun()],
+    randomValue: 0.25
+  })
+  hSame.el('#pick-reveal').click()
+  const sameRevealText = hSame.collectSubtreeDump(hSame.el('#ab-reveal'))
+  assert.ok(sameRevealText.includes('SUPPORTED'))
+  assert.ok(sameRevealText.includes('cache hit, 0 linked child spans'))
+  assert.ok(!sameRevealText.includes(', miss,'))
+  assert.ok(!sameRevealText.includes('cache miss'))
+
+  // Reveal panel refuses to grade or claim "miss" when v2 T2.hit is flipped to true
+  const hContradictory = createLabHarness({
+    hash: '#verdict',
+    runsOverride: [structuredClone(v1Run), v2FlippedHit],
+    randomValue: 0.25
+  })
+  hContradictory.el('#pick-b').click()
+  const badRevealText = hContradictory.collectSubtreeDump(hContradictory.el('#ab-reveal'))
+  assert.ok(badRevealText.includes('UNKNOWN — Inconclusive'))
+  assert.ok(badRevealText.includes('contradictory-cache-evidence'))
+  assert.doesNotMatch(badRevealText, /\b(Correct|Incorrect)\b/)
+  assert.ok(!badRevealText.includes('cache miss'))
 })
