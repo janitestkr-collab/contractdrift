@@ -3,7 +3,7 @@
 const runs = globalThis.reverseRuns
 const $ = selector => document.querySelector(selector)
 const pretty = value => JSON.stringify(value, null, 2)
-const short = id => id.slice(0, 8)
+const short = id => (typeof id === 'string' && id.length > 0 ? id.slice(0, 8) : String(id ?? 'missing'))
 const ms = s => (s.end - s.start) * 1000
 const duration = s => ms(s).toFixed(3) + ' ms'
 const reasons = [
@@ -401,6 +401,11 @@ function describeMaskBanner(evaluation) {
     const reasonsText = collectUnknownReasons(evaluation).join(', ') || 'evidence-failure'
     return 'UNKNOWN — Inconclusive (unmasked evidence failure: ' + reasonsText + '). Root cause cannot be proven.'
   }
+  const supportedCount = evaluation.slots.filter(slot => slot.proof.verdict === 'SUPPORTED').length
+  const rejectedCount = evaluation.slots.filter(slot => slot.proof.verdict === 'REJECTED').length
+  if (evaluation.slots.length !== 2 || supportedCount !== 1 || rejectedCount !== 1) {
+    return 'Not graded — requires one SUPPORTED and one REJECTED proof (' + supportedCount + ' SUPPORTED, ' + rejectedCount + ' REJECTED).'
+  }
   return ''
 }
 
@@ -503,8 +508,12 @@ function renderVerdict() {
     breakParentLink: abState.breakParentLink
   })
   const masked = abState.hideLedger || abState.breakParentLink
-  const bothConclusive = evaluation.unknownCount === 0 &&
-    evaluation.slots.every(slot => slot.proof.verdict === 'SUPPORTED' || slot.proof.verdict === 'REJECTED')
+  const supportedSlots = evaluation.slots.filter(slot => slot.proof.verdict === 'SUPPORTED')
+  const rejectedSlots = evaluation.slots.filter(slot => slot.proof.verdict === 'REJECTED')
+  const gradablePair = evaluation.unknownCount === 0 &&
+    evaluation.slots.length === 2 &&
+    supportedSlots.length === 1 &&
+    rejectedSlots.length === 1
   const blindAliases = abState.revealed ? null : buildBlindAliases(evaluation)
 
   $('#refute-ledger').setAttribute('aria-pressed', abState.hideLedger)
@@ -561,12 +570,12 @@ function renderVerdict() {
     const displayConv = id => (aliases ? aliases.conv(id) : short(id))
 
     const facts = element('dl', undefined, 'facts')
-    addFact(facts, 'Requested', t2.version)
-    addFact(facts, 'duration_ms', String(t2.body.duration_ms))
-    addFact(facts, 'Turn 2 trace', displayTrace(t2.trace) + ' (' + t2.spans.length + ' spans)')
-    addFact(facts, 'Turn 2 probe', (focus ? duration(focus) : 'missing span') + ' · cache.hit: ' + String(t2.hit))
-    addFact(facts, 'Turn 3 cites', 'origin ' + (t3.origin ? displayShortOrigin(t3.origin) : 'missing') + ' (conv ' + (convSource ? displayConv(convSource) : 'missing') + ')')
-    addFact(facts, 'Turn 1 receipt', (t1.origin ? displayShortOrigin(t1.origin) : 'missing') + ' (' + t1.version + ')')
+    addFact(facts, 'Requested', String(t2?.version ?? 'missing'))
+    addFact(facts, 'duration_ms', t2?.body && typeof t2.body === 'object' && 'duration_ms' in t2.body ? String(t2.body.duration_ms) : 'missing')
+    addFact(facts, 'Turn 2 trace', (t2?.trace ? displayTrace(t2.trace) : 'missing') + ' (' + (Array.isArray(t2?.spans) ? t2.spans.length : 0) + ' spans)')
+    addFact(facts, 'Turn 2 probe', (focus ? duration(focus) : 'missing span') + ' · cache.hit: ' + String(t2?.hit))
+    addFact(facts, 'Turn 3 cites', 'origin ' + (t3?.origin ? displayShortOrigin(t3.origin) : 'missing') + ' (conv ' + (convSource ? displayConv(convSource) : 'missing') + ')')
+    addFact(facts, 'Turn 1 receipt', (t1?.origin ? displayShortOrigin(t1.origin) : 'missing') + ' (' + String(t1?.version ?? 'missing') + ')')
     card.append(facts)
 
     const traceBox = element('div', undefined, 'candidate-trace')
@@ -621,25 +630,42 @@ function renderVerdict() {
   }
 
   revealEl.hidden = false
-  revealEl.classList.toggle('is-inconclusive', !bothConclusive)
+  revealEl.classList.toggle('is-inconclusive', !gradablePair)
   revealEl.replaceChildren()
+
+  const slotDescriptor = pos => {
+    const runIdx = abState.order[pos]
+    const slot = evaluation.slots[pos]
+    const traceId = slot?.proof?.trace || slot?.maskedRun?.turns?.[1]?.trace
+    return 'v' + (runIdx + 1) + ' (Trace ' + short(traceId) + ')'
+  }
+  const pickedPos = abState.pickedRunIndex !== null
+    ? abState.order.indexOf(abState.pickedRunIndex)
+    : -1
+  const pickedSlot = pickedPos >= 0 ? evaluation.slots[pickedPos] : null
+  const otherPos = pickedPos === 0 ? 1 : pickedPos === 1 ? 0 : -1
 
   let headlineText
   let summaryNote
-  if (!bothConclusive) {
+  if (evaluation.unknownCount > 0) {
     const allReasons = collectUnknownReasons(evaluation)
     headlineText = 'UNKNOWN — Inconclusive (restore evidence or check unmasked failure)'
     summaryNote = masked
       ? 'Live verifier status is UNKNOWN because an in-memory refute mask is active. Click Restore above to re-run verifyReceipt on the intact ledger and parent links before grading.'
-      : 'Live verifier status is UNKNOWN due to an unmasked evidence failure (' + (allReasons.join(', ') || 'evidence-failure') + '). Grading requires both proofs to be conclusive.'
+      : 'Live verifier status is UNKNOWN due to an unmasked evidence failure (' + (allReasons.join(', ') || 'evidence-failure') + '). Grading requires one SUPPORTED and one REJECTED proof.'
+  } else if (!gradablePair) {
+    headlineText = 'Not graded — requires one SUPPORTED and one REJECTED proof.'
+    summaryNote = pickedSlot
+      ? 'You picked Candidate ' + pickedSlot.label + ' · ' + slotDescriptor(pickedPos) + ' (' + pickedSlot.proof.verdict + '). This pair has ' + supportedSlots.length + ' SUPPORTED and ' + rejectedSlots.length + ' REJECTED proof(s), so the selection is not graded.'
+      : 'Answer revealed without picking. This pair has ' + supportedSlots.length + ' SUPPORTED and ' + rejectedSlots.length + ' REJECTED proof(s).'
   } else {
-    const pickedSlot = abState.pickedRunIndex !== null
-      ? evaluation.slots.find((_, i) => abState.order[i] === abState.pickedRunIndex) || null
-      : null
     if (pickedSlot && pickedSlot.proof.verdict === 'SUPPORTED') {
-      headlineText = 'Correct — you shipped v2 (Trace 762e7cd6) and rejected v1 (Trace 93d17a00).'
+      headlineText = 'Correct — you shipped ' + slotDescriptor(pickedPos) + ' and rejected ' + slotDescriptor(otherPos) + '.'
     } else if (pickedSlot && pickedSlot.proof.verdict === 'REJECTED') {
-      headlineText = 'Incorrect — you shipped v1 (Trace 93d17a00), whose PASS reused Turn 1\'s legacy receipt.'
+      const causeDetail = pickedSlot.proof.reusedFromTurn
+        ? 'whose PASS reused Turn ' + pickedSlot.proof.reusedFromTurn + '\'s legacy receipt.'
+        : 'whose receipt failed verification (' + (pickedSlot.proof.code || pickedSlot.proof.rootCause) + ').'
+      headlineText = 'Incorrect — you shipped ' + slotDescriptor(pickedPos) + ', ' + causeDetail
     } else {
       headlineText = 'Answer revealed without picking.'
     }

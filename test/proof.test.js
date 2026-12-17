@@ -987,3 +987,277 @@ test('rejects contradictory T2 cache hit vs downstream spans as UNKNOWN and rend
   assert.doesNotMatch(badRevealText, /\b(Correct|Incorrect)\b/)
   assert.ok(!badRevealText.includes('cache miss'))
 })
+
+test('malformed ledger rows return UNKNOWN (never REJECTED) without invoking verifyReceipt', () => {
+  let verifierCalls = 0
+  const spy = {
+    verifyReceipt(a, b) {
+      verifierCalls++
+      return globalThis.ContractDrift.verifyReceipt(a, b)
+    }
+  }
+
+  const malformedMutations = [
+    run => { run.ledger[1].version = null },
+    run => { delete run.ledger[1].version },
+    run => { run.ledger[1].version = '   ' },
+    run => { run.ledger[1].version = 2026 },
+    run => { run.ledger[1].body = null },
+    run => { delete run.ledger[1].body },
+    run => { run.ledger[1].body = 'not-an-object' },
+    run => { run.ledger[1].body = [12500] },
+    run => { run.ledger[0].version = null }
+  ]
+
+  for (const mutate of malformedMutations) {
+    const copy = structuredClone(v2Run)
+    mutate(copy)
+    const res = proof.evaluateRun(copy, spy)
+    assert.equal(res.verdict, 'UNKNOWN')
+    assert.equal(res.rootCause, 'unknown')
+    assert.ok(res.reasons.includes('malformed-ledger-row'))
+  }
+  assert.equal(verifierCalls, 0)
+
+  // Even if a custom verifier returns a non-drift schema error code, never downgrade to REJECTED
+  const badSchemaVerifier = {
+    verifyReceipt() {
+      return { ok: false, code: 'invalid-version', path: '/version', detail: '' }
+    }
+  }
+  const resCustom = proof.evaluateRun(structuredClone(v2Run), badSchemaVerifier)
+  assert.equal(resCustom.verdict, 'UNKNOWN')
+  assert.ok(resCustom.reasons.includes('invalid-version'))
+})
+
+test('#verdict grades only 1 SUPPORTED + 1 REJECTED pairs and derives picked revision/trace dynamically', () => {
+  // 1. v2 ledger version = null -> UNKNOWN + ungraded
+  const nullVersionRuns = structuredClone(globalThis.reverseRuns)
+  nullVersionRuns[1].ledger[1].version = null
+  const hNull = createLabHarness({ hash: '#verdict', runsOverride: nullVersionRuns, randomValue: 0.25 })
+  hNull.el('#pick-b').click()
+  const nullReveal = hNull.collectSubtreeDump(hNull.el('#ab-reveal'))
+  assert.ok(nullReveal.includes('UNKNOWN — Inconclusive'))
+  assert.ok(nullReveal.includes('malformed-ledger-row'))
+  assert.doesNotMatch(nullReveal, /\b(Correct|Incorrect)\b/)
+  assert.ok(!nullReveal.includes('you shipped v1'))
+
+  // 2. v2 ledger body.duration_ms = 999 -> two REJECTED proofs -> ungraded, dynamically identifies v2 in both orders
+  const bodyDriftRuns = structuredClone(globalThis.reverseRuns)
+  bodyDriftRuns[1].ledger[1].body.duration_ms = 999
+  const pairDrift = proof.evaluatePair(bodyDriftRuns)
+  assert.equal(pairDrift.supportedCount, 0)
+  assert.equal(pairDrift.rejectedCount, 2)
+  assert.equal(pairDrift.supportedSlot, null)
+  assert.equal(pairDrift.rejectedSlot, null)
+  assert.equal(pairDrift.slots[1].proof.verdict, 'REJECTED')
+  assert.equal(pairDrift.slots[1].proof.rootCause, 'body-drift')
+
+  for (const { randomValue, v2PickSelector, v2Label } of [
+    { randomValue: 0.25, v2PickSelector: '#pick-b', v2Label: 'Candidate B' },
+    { randomValue: 0.75, v2PickSelector: '#pick-a', v2Label: 'Candidate A' }
+  ]) {
+    const hTwoRejected = createLabHarness({ hash: '#verdict', runsOverride: structuredClone(bodyDriftRuns), randomValue })
+    assert.equal(hTwoRejected.el('#refute-banner').hidden, false)
+    assert.ok(hTwoRejected.el('#refute-banner').textContent.includes('Not graded — requires one SUPPORTED and one REJECTED proof'))
+    hTwoRejected.el(v2PickSelector).click()
+    const revealText = hTwoRejected.collectSubtreeDump(hTwoRejected.el('#ab-reveal'))
+    assert.ok(revealText.includes('Not graded — requires one SUPPORTED and one REJECTED proof'))
+    assert.ok(revealText.includes(v2Label + ' · v2 (Trace 762e7cd6) (REJECTED)'))
+    assert.ok(!revealText.includes('you shipped v1'))
+    assert.doesNotMatch(revealText, /\b(Correct|Incorrect)\b/)
+  }
+
+  // 3. Two SUPPORTED proofs -> also ungraded
+  const twoSupportedRuns = [buildSameVersionHitRun(), structuredClone(v2Run)]
+  const hTwoSupported = createLabHarness({ hash: '#verdict', runsOverride: twoSupportedRuns, randomValue: 0.25 })
+  hTwoSupported.el('#pick-a').click()
+  const twoSuppReveal = hTwoSupported.collectSubtreeDump(hTwoSupported.el('#ab-reveal'))
+  assert.ok(twoSuppReveal.includes('Not graded — requires one SUPPORTED and one REJECTED proof'))
+  assert.ok(twoSuppReveal.includes('Candidate A · v1 (Trace 93d17a00) (SUPPORTED)'))
+  assert.doesNotMatch(twoSuppReveal, /\b(Correct|Incorrect)\b/)
+
+  // 4. Inverted gradable pair (v1 SUPPORTED, v2 REJECTED) derives picked revision/trace dynamically (never hardcodes v1/v2)
+  const invertedGradableRuns = [buildSameVersionHitRun(), structuredClone(bodyDriftRuns[1])]
+  const hPickRejectedV2 = createLabHarness({ hash: '#verdict', runsOverride: structuredClone(invertedGradableRuns), randomValue: 0.25 })
+  hPickRejectedV2.el('#pick-b').click()
+  const rejV2Text = hPickRejectedV2.collectSubtreeDump(hPickRejectedV2.el('#ab-reveal'))
+  assert.ok(rejV2Text.includes('Incorrect — you shipped v2 (Trace 762e7cd6), whose receipt failed verification (body-drift).'))
+  assert.ok(!rejV2Text.includes('you shipped v1'))
+
+  const hPickSupportedV1 = createLabHarness({ hash: '#verdict', runsOverride: structuredClone(invertedGradableRuns), randomValue: 0.25 })
+  hPickSupportedV1.el('#pick-a').click()
+  const suppV1Text = hPickSupportedV1.collectSubtreeDump(hPickSupportedV1.el('#ab-reveal'))
+  assert.ok(suppV1Text.includes('Correct — you shipped v1 (Trace 93d17a00) and rejected v2 (Trace 762e7cd6).'))
+})
+
+test('T3.hit and T3 root/verify_schema hit flags must match T2.hit or return UNKNOWN', () => {
+  for (const baseRun of [v1Run, v2Run]) {
+    let verifierCalls = 0
+    const spy = {
+      verifyReceipt(a, b) {
+        verifierCalls++
+        return globalThis.ContractDrift.verifyReceipt(a, b)
+      }
+    }
+
+    // Invert T3.hit alone
+    const t3Only = structuredClone(baseRun)
+    t3Only.turns[2].hit = !t3Only.turns[2].hit
+    const rT3Only = proof.evaluateRun(t3Only, spy)
+    assert.equal(rT3Only.verdict, 'UNKNOWN')
+    assert.ok(rT3Only.reasons.includes('contradictory-cache-evidence'))
+
+    // Invert T3.hit together with T3 root and verify_schema hit flags
+    const t3All = structuredClone(baseRun)
+    const flipped = !t3All.turns[2].hit
+    t3All.turns[2].hit = flipped
+    for (const s of t3All.turns[2].spans) {
+      if ('hit' in s) s.hit = flipped
+    }
+    const rT3All = proof.evaluateRun(t3All, spy)
+    assert.equal(rT3All.verdict, 'UNKNOWN')
+    assert.ok(rT3All.reasons.includes('contradictory-cache-evidence'))
+
+    // Invert only T3 root span hit
+    const t3RootOnly = structuredClone(baseRun)
+    const t3Root = t3RootOnly.turns[2].spans.find(s => s.op === 'gen_ai.invoke_agent')
+    t3Root.hit = !t3Root.hit
+    const rRootOnly = proof.evaluateRun(t3RootOnly, spy)
+    assert.equal(rRootOnly.verdict, 'UNKNOWN')
+    assert.ok(rRootOnly.reasons.includes('contradictory-cache-evidence'))
+
+    // Invert only T3 verify_schema span hit
+    const t3VerifyOnly = structuredClone(baseRun)
+    const t3Verify = t3VerifyOnly.turns[2].spans.find(s => s.op === 'gen_ai.execute_tool')
+    t3Verify.hit = !t3Verify.hit
+    const rVerifyOnly = proof.evaluateRun(t3VerifyOnly, spy)
+    assert.equal(rVerifyOnly.verdict, 'UNKNOWN')
+    assert.ok(rVerifyOnly.reasons.includes('contradictory-cache-evidence'))
+
+    // Delete T3 verify_schema span hit
+    const t3VerifyMissing = structuredClone(baseRun)
+    delete t3VerifyMissing.turns[2].spans.find(s => s.op === 'gen_ai.execute_tool').hit
+    const rVerifyMissing = proof.evaluateRun(t3VerifyMissing, spy)
+    assert.equal(rVerifyMissing.verdict, 'UNKNOWN')
+    assert.ok(rVerifyMissing.reasons.includes('contradictory-cache-evidence'))
+
+    assert.equal(verifierCalls, 0)
+  }
+})
+
+test('conflicting v1 ledger version or body returns UNKNOWN and never attributes stale-cache-reuse to T1', () => {
+  let verifierCalls = 0
+  const spy = {
+    verifyReceipt(a, b) {
+      verifierCalls++
+      return globalThis.ContractDrift.verifyReceipt(a, b)
+    }
+  }
+
+  // 1. v1 ledger version set to 2026-current (conflicts with T1.version / T2.served)
+  const v1WrongLedgerVer = structuredClone(v1Run)
+  v1WrongLedgerVer.ledger[0].version = '2026-current'
+  const rVer = proof.evaluateRun(v1WrongLedgerVer, spy)
+  assert.equal(rVer.verdict, 'UNKNOWN')
+  assert.equal(rVer.rootCause, 'unknown')
+  assert.equal(rVer.reusedFromTurn, null)
+  assert.ok(rVer.reasons.includes('source-receipt-mismatch'))
+
+  // 2. v1 ledger body.duration_ms set to 999 (conflicts with T1.body and T2.body even though version differs)
+  const v1WrongLedgerBody = structuredClone(v1Run)
+  v1WrongLedgerBody.ledger[0].body.duration_ms = 999
+  const rBody = proof.evaluateRun(v1WrongLedgerBody, spy)
+  assert.equal(rBody.verdict, 'UNKNOWN')
+  assert.equal(rBody.rootCause, 'unknown')
+  assert.equal(rBody.reusedFromTurn, null)
+  assert.ok(rBody.reasons.includes('source-receipt-mismatch'))
+
+  // 3. v1 ledger body omits duration_s
+  const v1TrimmedLedgerBody = structuredClone(v1Run)
+  delete v1TrimmedLedgerBody.ledger[0].body.duration_s
+  const rTrimmed = proof.evaluateRun(v1TrimmedLedgerBody, spy)
+  assert.equal(rTrimmed.verdict, 'UNKNOWN')
+  assert.equal(rTrimmed.reusedFromTurn, null)
+  assert.ok(rTrimmed.reasons.includes('source-receipt-mismatch'))
+
+  // 4. T1.version mutated to 2026-current (conflicts with ledger & requested version)
+  const v1BadT1Ver = structuredClone(v1Run)
+  v1BadT1Ver.turns[0].version = '2026-current'
+  const rBadT1Ver = proof.evaluateRun(v1BadT1Ver, spy)
+  assert.equal(rBadT1Ver.verdict, 'UNKNOWN')
+  assert.equal(rBadT1Ver.reusedFromTurn, null)
+  assert.ok(rBadT1Ver.reasons.includes('source-receipt-mismatch'))
+
+  // 5. T1.body mutated while ledger & T2 stay unchanged
+  const v1BadT1Body = structuredClone(v1Run)
+  v1BadT1Body.turns[0].body.duration_ms = 999
+  const rBadT1Body = proof.evaluateRun(v1BadT1Body, spy)
+  assert.equal(rBadT1Body.verdict, 'UNKNOWN')
+  assert.equal(rBadT1Body.reusedFromTurn, null)
+  assert.ok(rBadT1Body.reasons.includes('source-receipt-mismatch'))
+
+  // 6. T2.served & T3.served mutated to 2026-current while ledger & T1 are 2024-legacy
+  const v1BadServed = structuredClone(v1Run)
+  v1BadServed.turns[1].served = '2026-current'
+  v1BadServed.turns[2].served = '2026-current'
+  const rBadServed = proof.evaluateRun(v1BadServed, spy)
+  assert.equal(rBadServed.verdict, 'UNKNOWN')
+  assert.equal(rBadServed.reusedFromTurn, null)
+  assert.ok(rBadServed.reasons.includes('source-receipt-mismatch'))
+
+  // 7. T1 claims hit=true despite being attributed as the 3-span origin turn
+  const v1BadT1Hit = structuredClone(v1Run)
+  v1BadT1Hit.turns[0].hit = true
+  const rBadT1Hit = proof.evaluateRun(v1BadT1Hit)
+  assert.equal(rBadT1Hit.verdict, 'UNKNOWN')
+  assert.ok(rBadT1Hit.reasons.includes('contradictory-cache-evidence'))
+
+  assert.equal(verifierCalls, 0)
+})
+
+test('residual schema uniformity rejects null bodies, invalid turn fields, malformed span parents, and T3 downstream spans as UNKNOWN', () => {
+  // All-null bodies across ledger/T2/T3 must never pass canonical equality
+  const nullBodies = structuredClone(v2Run)
+  nullBodies.turns[1].body = null
+  nullBodies.turns[2].body = null
+  nullBodies.ledger[1].body = null
+  const rNullBodies = proof.evaluateRun(nullBodies)
+  assert.equal(rNullBodies.verdict, 'UNKNOWN')
+  assert.ok(rNullBodies.reasons.includes('malformed-ledger-row'))
+  assert.ok(rNullBodies.reasons.includes('malformed-turn'))
+
+  // Non-boolean or mismatched pass flag
+  const badPass = structuredClone(v2Run)
+  badPass.turns[2].pass = false
+  const rBadPass = proof.evaluateRun(badPass)
+  assert.equal(rBadPass.verdict, 'UNKNOWN')
+  assert.ok(rBadPass.reasons.includes('citation-mismatch'))
+
+  // Missing T1.version on v2
+  const missingT1Ver = structuredClone(v2Run)
+  missingT1Ver.turns[0].version = null
+  const rMissingT1Ver = proof.evaluateRun(missingT1Ver)
+  assert.equal(rMissingT1Ver.verdict, 'UNKNOWN')
+  assert.ok(rMissingT1Ver.reasons.includes('malformed-turn'))
+
+  // Empty string span parent on non-root span
+  const emptyParent = structuredClone(v2Run)
+  emptyParent.turns[1].spans.find(s => s.op === 'gen_ai.chat').parent = ''
+  const rEmptyParent = proof.evaluateRun(emptyParent)
+  assert.equal(rEmptyParent.verdict, 'UNKNOWN')
+  assert.ok(rEmptyParent.reasons.includes('invalid-span-id'))
+
+  // Unexpected downstream HTTP span in Turn 3
+  const extraT3Http = structuredClone(v2Run)
+  extraT3Http.turns[2].spans.push({
+    trace: extraT3Http.turns[2].trace,
+    id: 't3http0000000001',
+    parent: extraT3Http.turns[2].spans[0].id,
+    op: 'http.client',
+    origin: extraT3Http.turns[2].origin
+  })
+  const rExtraT3Http = proof.evaluateRun(extraT3Http)
+  assert.equal(rExtraT3Http.verdict, 'UNKNOWN')
+  assert.ok(rExtraT3Http.reasons.includes('broken-parent-link'))
+})
