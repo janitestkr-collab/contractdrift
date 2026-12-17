@@ -12,6 +12,7 @@
   <script defer src="verifier.js"></script>
   <script defer src="mutations.js"></script>
   <script defer src="traces.js"></script>
+  <script defer src="proof.js"></script>
   <script defer src="lab.js"></script>
 </head>
 <body>
@@ -22,28 +23,53 @@
       </svg>
       ContractDrift
     </a>
-    <nav aria-label="Sections"><a href="#lab">Mutation lab</a><a href="#ledger">Ledger</a></nav>
+    <nav aria-label="Sections"><a href="#verdict">Verdict</a><a href="#trace">Trace diff</a><a href="#lab">Mutation lab</a><a href="#ledger">Ledger</a></nav>
   </header>
   <main>
     <section id="trace" aria-labelledby="headline">
-      <h1 id="headline">A pass with the wrong receipt.</h1>
-      <p class="lead">One missing GET in Sentry exposed a reused legacy response.</p>
-      <noscript>Turn 2 passed on a 5.069 ms cache hit with legacy origin d8f8bf00. Scoping the key by version restored three downstream spans and origin 445d5a0d. Enable JavaScript to inspect the spans or edit receipts.</noscript>
-      <div id="turns" role="group" aria-label="Select a conversation turn">
-        <button type="button" aria-pressed="false">Turn 1 <span>Legacy</span></button>
-        <button type="button" aria-pressed="true">Turn 2 <span>Current</span></button>
-        <button type="button" aria-pressed="false">Turn 3 <span>Citation</span></button>
+      <details id="trace-spoiler" open>
+        <summary id="trace-spoiler-summary">Annotated v1 vs v2 walkthrough</summary>
+        <h1 id="headline">A pass with the wrong receipt.</h1>
+        <p class="lead">One missing GET in Sentry exposed a reused legacy response.</p>
+        <noscript>Turn 2 passed on a 5.069 ms cache hit with legacy origin d8f8bf00. Scoping the key by version restored three downstream spans and origin 445d5a0d. Enable JavaScript to inspect the spans or edit receipts.</noscript>
+        <div id="turns" role="group" aria-label="Select a conversation turn">
+          <button type="button" aria-pressed="false">Turn 1 <span>Legacy</span></button>
+          <button type="button" aria-pressed="true">Turn 2 <span>Current</span></button>
+          <button type="button" aria-pressed="false">Turn 3 <span>Citation</span></button>
+        </div>
+        <div id="comparison" class="pair"></div>
+        <p id="reason" aria-live="polite"></p>
+        <details id="all">
+          <summary>Inspect every span</summary>
+          <div id="spans" class="pair"></div>
+        </details>
+        <details>
+          <summary>Compare the opening prompt and final citation</summary>
+          <div id="bookends"></div>
+        </details>
+      </details>
+    </section>
+
+    <section id="verdict" aria-labelledby="verdict-title" tabindex="-1">
+      <p class="eyebrow">Blind A/B trace challenge · Reverse order · Turn 2</p>
+      <h2 id="verdict-title">Two PASS audits. Same duration_ms. Which one do you ship?</h2>
+      <p class="lead">Both agents audited build 42 for <code>2026-current</code>, observed <code>duration_ms: 12500</code>, and returned <code>PASS</code> with zero errors. Trace backward from Turn 3's citation to Turn 2 and the server ledger, then choose.</p>
+      <div class="verdict-toolbar">
+        <div class="refute-controls" role="group" aria-label="Honest refute controls">
+          <button type="button" id="refute-ledger" aria-pressed="false">Hide Ledger</button>
+          <button type="button" id="refute-parent" aria-pressed="false">Break Parent Link</button>
+          <button type="button" id="refute-restore" disabled>Restore</button>
+        </div>
+        <button type="button" id="swap-ab">Swap A / B</button>
       </div>
-      <div id="comparison" class="pair"></div>
-      <p id="reason" aria-live="polite"></p>
-      <details id="all">
-        <summary>Inspect every span</summary>
-        <div id="spans" class="pair"></div>
-      </details>
-      <details>
-        <summary>Compare the opening prompt and final citation</summary>
-        <div id="bookends"></div>
-      </details>
+      <p id="refute-banner" class="refute-banner" role="status" aria-live="polite" hidden></p>
+      <div id="ab-pair" class="pair"></div>
+      <div id="ab-actions" class="ab-actions" role="group" aria-label="Choose which audit to ship">
+        <button type="button" id="pick-a" class="primary-action">Ship Candidate A</button>
+        <button type="button" id="pick-b" class="primary-action">Ship Candidate B</button>
+        <button type="button" id="pick-reveal" class="quiet-action">Reveal without picking</button>
+      </div>
+      <div id="ab-reveal" class="reveal-panel" hidden aria-live="polite"></div>
     </section>
 
     <section id="lab" aria-labelledby="fuzzer">
@@ -63,7 +89,7 @@
         <div>
           <p id="fixture"></p>
           <div role="status" aria-atomic="true">
-            <strong id="verdict"></strong>
+            <strong id="lab-verdict"></strong>
             <p id="explanation"></p>
           </div>
           <button type="button" id="restore">Restore matching receipt</button>

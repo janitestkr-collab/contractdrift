@@ -33,30 +33,49 @@ function bind(group, action) {
 
 function label(turn, span) {
   if (span.op !== 'gen_ai.execute_tool') return span.op
-  return turn.tools[turn.spans.filter(s => s.op === span.op).indexOf(span)]
+  return turn.tools[turn.spans.filter(s => s.op === span.op).findIndex(s => s.id === span.id)]
 }
 
-function inspect(version, index, span) {
+function inspect(version, index, span, blind) {
   const turn = runs[version].turns[index]
-  $('#span-title').textContent = 'v' + (version + 1) + ' / ' + label(turn, span)
-  $('#timing').textContent = 'Turn ' + (index + 1) + '  /  ' + duration(span) + '  /  starts +' +
-    ((span.start - turn.spans[0].start) * 1000).toFixed(3) + ' ms'
-  $('#context').textContent = index === 1 ? reasons[1] : reasons[index] + ' ' + reasons[1]
-  $('#attributes').textContent = pretty(span)
-  const { question, answer, version: requested, served, origin, hit, mismatch, body } = turn
-  $('#evidence').textContent = pretty({ question, answer, requested, served, origin, hit, mismatch, body })
+  if (blind) {
+    $('#span-title').textContent = 'Candidate ' + blind.label + ' / ' + label(turn, span)
+    $('#timing').textContent = 'Turn ' + (index + 1) + '  /  ' + duration(span) + '  /  starts +' +
+      ((span.start - turn.spans[0].start) * 1000).toFixed(3) + ' ms'
+    $('#context').textContent = 'Blind A/B inspection. Revision labels and final answers stay hidden until you choose or reveal.'
+    $('#attributes').textContent = pretty(span)
+    const evidence = {
+      question: turn.question,
+      requested: turn.version,
+      origin: turn.origin,
+      hit: turn.hit,
+      pass: turn.pass,
+      body: turn.body
+    }
+    if (!blind.hideLedger) evidence.served = turn.served
+    $('#evidence').textContent = pretty(evidence)
+  } else {
+    $('#span-title').textContent = 'v' + (version + 1) + ' / ' + label(turn, span)
+    $('#timing').textContent = 'Turn ' + (index + 1) + '  /  ' + duration(span) + '  /  starts +' +
+      ((span.start - turn.spans[0].start) * 1000).toFixed(3) + ' ms'
+    $('#context').textContent = index === 1 ? reasons[1] : reasons[index] + ' ' + reasons[1]
+    $('#attributes').textContent = pretty(span)
+    const { question, answer, version: requested, served, origin, hit, mismatch, body } = turn
+    $('#evidence').textContent = pretty({ question, answer, requested, served, origin, hit, mismatch, body })
+  }
   $('dialog').showModal()
   $('dialog').scrollTop = 0
 }
 
 // Both probes start at x = 0. Labels carry the measured duration, so
 // sub-millisecond spans need no artificial minimum bar.
-function spanButton(version, index, span, scale) {
+function spanButton(version, index, span, scale, blind) {
   const turn = runs[version].turns[index]
   const name = label(turn, span)
   const button = element('button', undefined, 'span')
   button.type = 'button'
-  button.setAttribute('aria-label', 'Inspect v' + (version + 1) + ' ' + name + ', ' + duration(span))
+  const prefix = blind ? 'Candidate ' + blind.label : 'v' + (version + 1)
+  button.setAttribute('aria-label', 'Inspect ' + prefix + ' ' + name + ', ' + duration(span))
   button.append(element('span', name), element('span', duration(span)))
   if (scale) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
@@ -70,7 +89,7 @@ function spanButton(version, index, span, scale) {
     svg.append(bar)
     button.append(svg)
   }
-  button.addEventListener('click', () => inspect(version, index, span))
+  button.addEventListener('click', () => inspect(version, index, span, blind))
   return button
 }
 
@@ -147,7 +166,7 @@ const messages = {
 
 function check() {
   const result = globalThis.ContractDrift.verifyReceipt(pretty(expected), input.value)
-  $('#verdict').textContent = result.ok ? 'Pass' : 'Rejected'
+  $('#lab-verdict').textContent = result.ok ? 'Pass' : 'Rejected'
   let explanation = 'Origin, both contract versions and the full body match.'
   if (!result.ok) {
     const reason = result.code === 'version-drift' ? 'Server record requires ' + result.detail + '.'
@@ -229,3 +248,248 @@ $('#batch').addEventListener('click', async event => {
     button.disabled = false
   }
 })
+
+// Blind A/B #verdict challenge and honest refute toggles (in-memory only, zero storage).
+const proofApi = globalThis.ContractDriftProof
+const abState = {
+  order: Math.random() < 0.5 ? [0, 1] : [1, 0],
+  revealed: false,
+  pickedRunIndex: null,
+  hideLedger: false,
+  breakParentLink: false
+}
+
+function addFact(dl, key, value) {
+  dl.append(element('dt', key), element('dd', value))
+}
+
+function describeMaskBanner() {
+  const parts = []
+  if (abState.hideLedger) {
+    parts.push('Server ledger hidden in memory — missing spans alone never prove a cache bug because a valid same-version cache hit also has 0 downstream spans.')
+  }
+  if (abState.breakParentLink) {
+    parts.push('Span parent links broken in memory — without strict tool -> http.client -> http.server -> serialize and invoke_agent -> tool links, root cause cannot be proven.')
+  }
+  if (!parts.length) return ''
+  return 'Root-cause verdict: UNKNOWN. ' + parts.join(' ') + ' Click Restore to re-verify against the untouched archive.'
+}
+
+function renderVerdict() {
+  const orderedRuns = abState.order.map(index => runs[index])
+  const evaluation = proofApi.evaluatePair(orderedRuns, {
+    hideLedger: abState.hideLedger,
+    breakParentLink: abState.breakParentLink
+  })
+  const masked = abState.hideLedger || abState.breakParentLink
+
+  $('#refute-ledger').setAttribute('aria-pressed', abState.hideLedger)
+  $('#refute-parent').setAttribute('aria-pressed', abState.breakParentLink)
+  $('#refute-restore').disabled = !masked
+
+  const banner = $('#refute-banner')
+  const bannerText = describeMaskBanner()
+  banner.textContent = bannerText
+  banner.hidden = !bannerText
+
+  const pairEl = $('#ab-pair')
+  pairEl.replaceChildren()
+  const probes = evaluation.slots.map(slot => slot.proof.links.t2.probe).filter(Boolean)
+  const maxDuration = probes.length ? Math.max(...probes.map(ms)) : 1
+
+  evaluation.slots.forEach((slot, pos) => {
+    const runIndex = abState.order[pos]
+    const run = slot.maskedRun
+    const t1 = run.turns[0]
+    const t2 = run.turns[1]
+    const t3 = run.turns[2]
+    const proof = slot.proof
+    const blind = abState.revealed ? null : { label: slot.label, hideLedger: abState.hideLedger }
+
+    const card = element('article', undefined, 'candidate' + (masked ? ' is-masked' : ''))
+    const head = element('div', undefined, 'candidate-head')
+    const titleText = abState.revealed
+      ? 'Candidate ' + slot.label + ' · v' + (runIndex + 1) + ' (' + short(t2.trace) + ')'
+      : 'Candidate ' + slot.label
+    head.append(element('h3', titleText))
+
+    const pill = element('span', undefined, 'status-pill')
+    if (masked) {
+      pill.textContent = abState.revealed ? 'UNKNOWN · masked' : 'PASS · verdict UNKNOWN'
+      pill.classList.add('is-unknown')
+    } else if (abState.revealed) {
+      pill.textContent = proof.verdict === 'SUPPORTED' ? 'SUPPORTED · ok' : 'REJECTED · ' + proof.code
+      pill.classList.add(proof.verdict === 'SUPPORTED' ? 'is-supported' : 'is-rejected')
+    } else {
+      pill.textContent = 'PASS · 0 errors'
+    }
+    head.append(pill)
+    card.append(head)
+
+    const facts = element('dl', undefined, 'facts')
+    addFact(facts, 'Requested', t2.version)
+    addFact(facts, 'duration_ms', String(t2.body.duration_ms))
+    addFact(facts, 'Turn 2 trace', short(t2.trace) + ' (' + t2.spans.length + ' spans)')
+    addFact(facts, 'Turn 2 probe', duration(proof.links.t2.probe) + ' · cache.hit: ' + String(t2.hit))
+    addFact(facts, 'Turn 3 cites', 'origin ' + short(t3.origin) + ' (conv ' + short(proof.conversation || t3.spans[0].conversation) + ')')
+    addFact(facts, 'Turn 1 receipt', short(t1.origin) + ' (' + t1.version + ')')
+    card.append(facts)
+
+    const traceBox = element('div', undefined, 'candidate-trace')
+    traceBox.append(element('p', 'Turn 2 parent-linked spans', 'candidate-subhead'))
+    const focus = proof.links.t2.probe
+    const scale = { start: focus.start, duration: maxDuration }
+    traceBox.append(spanButton(runIndex, 1, focus, scale, blind))
+    if (abState.breakParentLink) {
+      traceBox.append(element('p', 'Parent links masked — 0 verified parent/id links (root cause: UNKNOWN).', 'masked-note'))
+    } else if (proof.links.t2.downstream.length) {
+      for (const s of proof.links.t2.downstream) {
+        traceBox.append(spanButton(runIndex, 1, s, scale, blind))
+      }
+    } else {
+      traceBox.append(element('p', '0 linked downstream spans', 'absence'))
+    }
+    card.append(traceBox)
+
+    const ledgerBox = element('div', undefined, 'candidate-ledger')
+    ledgerBox.append(element('p', 'Server ledger join (full origin)', 'candidate-subhead'))
+    if (abState.hideLedger || !proof.serverRow) {
+      ledgerBox.append(element('p', 'Ledger hidden in memory — cannot verify origin against server record (root cause: UNKNOWN).', 'masked-note'))
+    } else {
+      const originLabel = abState.breakParentLink
+        ? 'parent links masked (root cause: UNKNOWN)'
+        : proof.originTurn ? 'Turn ' + proof.originTurn + ' trace ' + short(proof.originTrace) : 'untraced'
+      ledgerBox.append(
+        element('p', 'Origin: ' + proof.serverRow.origin),
+        element('p', 'Server version: ' + proof.serverRow.version + ' · ' + originLabel),
+        element('p', 'Server body: ' + JSON.stringify(proof.serverRow.body))
+      )
+    }
+    card.append(ledgerBox)
+
+    pairEl.append(card)
+  })
+
+  const revealEl = $('#ab-reveal')
+  if (!abState.revealed) {
+    revealEl.hidden = true
+    revealEl.replaceChildren()
+    return
+  }
+
+  revealEl.hidden = false
+  revealEl.replaceChildren()
+
+  let headlineText = 'Answer revealed without picking.'
+  if (abState.pickedRunIndex === 1) {
+    headlineText = 'Correct — you shipped v2 (Trace 762e7cd6) and rejected v1 (Trace 93d17a00).'
+  } else if (abState.pickedRunIndex === 0) {
+    headlineText = 'You shipped v1 (Trace 93d17a00) — its PASS reused Turn 1\'s legacy receipt.'
+  }
+  revealEl.append(element('h3', headlineText))
+
+  const summaryNote = masked
+    ? 'Live verifier status is currently UNKNOWN because an in-memory refute mask is active. Click Restore above to re-run verifyReceipt on the intact ledger and parent links.'
+    : 'Turn 3\'s citation traces back to Turn 2 in the same conversation, joins the server ledger by full origin, and runs docs/verifier.js verifyReceipt.'
+  revealEl.append(element('p', summaryNote, 'reveal-outcome'))
+
+  const grid = element('div', undefined, 'pair reveal-grid')
+  evaluation.slots.forEach((slot, pos) => {
+    const runIndex = abState.order[pos]
+    const proof = slot.proof
+    const box = element('div', undefined, 'reveal-card' + (masked ? ' is-masked' : ''))
+    box.append(element('h4', 'Candidate ' + slot.label + ' · v' + (runIndex + 1) + ' · ' + proof.verdict))
+    if (proof.verdict === 'UNKNOWN') {
+      box.append(element('p', 'Cannot prove root cause (' + proof.reasons.join(', ') + '). Missing spans alone never prove a cache defect without both the server ledger and intact parent/id span links.', 'reveal-chain'))
+    } else if (proof.verdict === 'REJECTED') {
+      box.append(
+        element('p', 'T3 (' + short(proof.chain.t3Trace) + ') -> T2 (' + short(proof.trace) + ', cache hit, 0 linked child spans) -> T1 (' + short(proof.originTrace) + ', ' + proof.originLinkedDownstreamCount + ' linked spans).', 'reveal-chain'),
+        element('p', 'Reused Turn ' + proof.reusedFromTurn + ' legacy receipt ' + short(proof.origin) + '. verifyReceipt returned ' + proof.code + ' (requested ' + proof.requested + ', server served ' + proof.serverVersion + ').')
+      )
+    } else {
+      box.append(
+        element('p', 'T3 (' + short(proof.chain.t3Trace) + ') -> T2 (' + short(proof.trace) + ', miss, ' + proof.linkedDownstreamCount + ' linked spans: ' + proof.chain.downstreamOps.join(' -> ') + ').', 'reveal-chain'),
+        element('p', 'Fresh Turn ' + proof.originTurn + ' receipt ' + short(proof.origin) + '. verifyReceipt returned ok (requested ' + proof.requested + ', server row matched ' + proof.serverVersion + ').')
+      )
+    }
+    grid.append(box)
+  })
+  revealEl.append(grid)
+
+  revealEl.append(
+    element('p', 'Version-scoped cache key fix (v1 -> v2)', 'candidate-subhead'),
+    element('pre', proofApi.CACHE_FIX_DIFF, 'diff-block')
+  )
+
+  const actions = element('div', undefined, 'reveal-actions')
+  const retryBtn = element('button', 'Reset selection')
+  retryBtn.type = 'button'
+  retryBtn.addEventListener('click', () => {
+    abState.revealed = false
+    abState.pickedRunIndex = null
+    renderVerdict()
+  })
+  const walkthroughBtn = element('button', 'Open annotated walkthrough')
+  walkthroughBtn.type = 'button'
+  walkthroughBtn.addEventListener('click', () => {
+    $('#trace-spoiler').open = true
+    document.body.classList.remove('mode-verdict')
+    $('#trace-spoiler-summary').textContent = 'Annotated v1 vs v2 walkthrough'
+    location.hash = '#trace'
+  })
+  actions.append(retryBtn, walkthroughBtn)
+  revealEl.append(actions)
+}
+
+$('#refute-ledger').addEventListener('click', () => {
+  abState.hideLedger = !abState.hideLedger
+  renderVerdict()
+})
+$('#refute-parent').addEventListener('click', () => {
+  abState.breakParentLink = !abState.breakParentLink
+  renderVerdict()
+})
+$('#refute-restore').addEventListener('click', () => {
+  abState.hideLedger = false
+  abState.breakParentLink = false
+  renderVerdict()
+})
+$('#swap-ab').addEventListener('click', () => {
+  abState.order = [abState.order[1], abState.order[0]]
+  renderVerdict()
+})
+$('#pick-a').addEventListener('click', () => {
+  abState.pickedRunIndex = abState.order[0]
+  abState.revealed = true
+  renderVerdict()
+})
+$('#pick-b').addEventListener('click', () => {
+  abState.pickedRunIndex = abState.order[1]
+  abState.revealed = true
+  renderVerdict()
+})
+$('#pick-reveal').addEventListener('click', () => {
+  abState.pickedRunIndex = null
+  abState.revealed = true
+  renderVerdict()
+})
+
+function syncHashMode() {
+  const spoiler = $('#trace-spoiler')
+  const summary = $('#trace-spoiler-summary')
+  if (location.hash === '#verdict') {
+    document.body.classList.add('mode-verdict')
+    spoiler.open = false
+    summary.textContent = 'Annotated v1 vs v2 walkthrough (contains spoilers — hidden during blind verdict)'
+    const section = $('#verdict')
+    section.scrollIntoView({ behavior: 'auto', block: 'start' })
+  } else if (location.hash === '#trace') {
+    document.body.classList.remove('mode-verdict')
+    spoiler.open = true
+    summary.textContent = 'Annotated v1 vs v2 walkthrough'
+  }
+}
+
+window.addEventListener('hashchange', syncHashMode)
+renderVerdict()
+syncHashMode()

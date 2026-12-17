@@ -33,6 +33,178 @@ nav a:hover { color: var(--ink); text-decoration: underline; text-underline-offs
 main { padding-bottom: 112px; }
 section { padding-top: 88px; }
 #trace { padding-top: 56px; }
+body.mode-verdict #trace { padding-top: 20px; }
+#trace-spoiler { border-top: 0; border-bottom: 0; }
+#trace-spoiler[open] > #trace-spoiler-summary {
+  color: var(--secondary);
+  font-size: 14px;
+  font-family: var(--mono);
+  padding: 0 0 18px;
+}
+body.mode-verdict #trace-spoiler:not([open]) {
+  border-top: 1px solid var(--edge);
+  border-bottom: 1px solid var(--edge);
+}
+body.mode-verdict #trace-spoiler:not([open]) > #trace-spoiler-summary {
+  color: var(--secondary);
+  font-size: 15px;
+  padding: 14px 0;
+}
+body.mode-verdict #verdict { padding-top: 40px; }
+#verdict:focus { outline: none; }
+.eyebrow {
+  margin: 0 0 12px;
+  font: 14px/1.4 var(--mono);
+  color: var(--secondary);
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+.verdict-toolbar, .refute-controls, .ab-actions, .reveal-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.verdict-toolbar {
+  justify-content: space-between;
+  margin-bottom: 24px;
+}
+.refute-controls [aria-pressed=true] {
+  color: var(--paper);
+  background: var(--ink);
+  border-color: var(--ink);
+}
+.refute-controls button:disabled {
+  cursor: not-allowed;
+  opacity: .45;
+  background: none;
+}
+.refute-banner {
+  margin: 0 0 24px;
+  max-width: none;
+  padding: 14px 18px;
+  border: 1px dashed var(--ink);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: 15px/1.5 var(--mono);
+}
+.candidate {
+  padding: 24px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.candidate.is-masked { border-style: dashed; }
+.candidate-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--edge);
+}
+.candidate-head h3 { font-size: 24px; letter-spacing: -.03em; }
+.status-pill {
+  font: 13px/1.2 var(--mono);
+  padding: 5px 10px;
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.status-pill.is-supported {
+  color: var(--paper);
+  background: var(--ink);
+  border-color: var(--ink);
+  font-weight: 600;
+}
+.status-pill.is-rejected {
+  border-color: var(--ink);
+  color: var(--ink);
+  font-weight: 600;
+}
+.status-pill.is-unknown {
+  border-style: dashed;
+  border-color: var(--secondary);
+  color: var(--secondary);
+}
+.facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 16px;
+  margin: 0;
+  font: 14px/1.45 var(--mono);
+}
+.facts dt { color: var(--secondary); }
+.facts dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; }
+.candidate-trace {
+  padding-top: 12px;
+  border-top: 1px solid var(--edge);
+}
+.candidate-subhead {
+  margin: 0 0 8px;
+  font: 13px/1.4 var(--mono);
+  color: var(--secondary);
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+.candidate-ledger {
+  padding-top: 12px;
+  border-top: 1px solid var(--edge);
+  font: 14px/1.5 var(--mono);
+}
+.candidate-ledger p { margin: 4px 0 0; max-width: none; font-size: 14px; }
+.masked-note {
+  margin: 8px 0 0;
+  max-width: none;
+  color: var(--ink);
+  font: 14px/1.5 var(--mono);
+}
+.ab-actions { margin-top: 28px; }
+.primary-action {
+  color: var(--paper);
+  background: var(--ink);
+  border-color: var(--ink);
+  font-weight: 600;
+}
+.primary-action:hover {
+  color: var(--paper);
+  background: #d8d8d8;
+  border-color: #d8d8d8;
+}
+.quiet-action { color: var(--secondary); }
+.reveal-panel {
+  margin-top: 28px;
+  padding: 28px;
+  border: 1px solid var(--ink);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.reveal-panel h3 { font-size: 24px; letter-spacing: -.03em; margin-bottom: 12px; }
+.reveal-outcome { color: var(--ink); margin: 0 0 20px; max-width: 75ch; }
+.reveal-grid { margin: 16px 0 24px; }
+.reveal-card {
+  padding: 18px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--paper);
+}
+.reveal-card.is-masked { border-style: dashed; }
+.reveal-card h4 { font-size: 16px; margin-bottom: 10px; color: var(--ink); font-weight: 600; }
+.reveal-card p { margin: 8px 0 0; font-size: 15px; max-width: none; }
+.reveal-chain { font-family: var(--mono); font-size: 13px; color: var(--ink); }
+.diff-block {
+  font-size: 14px;
+  margin: 12px 0 20px;
+  border: 1px solid var(--edge);
+  background: var(--paper);
+}
+.reveal-actions { margin-top: 12px; }
 h1, h2, h3, h4, blockquote, p, pre { margin: 0; }
 h1, h2, h3, h4 { line-height: 1.13; font-weight: 600; overflow-wrap: break-word; min-width: 0; }
 h1, h2 { text-wrap: balance; }
@@ -123,7 +295,7 @@ textarea, pre {
 }
 textarea { resize: vertical; border: 1px solid var(--edge); }
 #fixture { margin: 0 0 24px; }
-#verdict { font-size: 38px; line-height: 1.1; font-weight: 600; letter-spacing: -.035em; }
+#lab-verdict { font-size: 38px; line-height: 1.1; font-weight: 600; letter-spacing: -.035em; }
 #explanation { color: var(--ink); min-height: 3.1em; }
 #restore { margin-bottom: 24px; color: var(--ink); }
 pre { margin: 12px 0 24px; }
@@ -162,8 +334,9 @@ html:has(dialog[open]) { overflow-y: hidden; }
 }
 @media (max-width: 760px) {
   body { width: 90%; font-size: 16px; }
-  header { min-height: 68px; }
-  nav { font-size: 14px; gap: 16px; }
+  header { min-height: 68px; flex-wrap: wrap; gap: 8px 16px; padding: 12px 0; }
+  nav { font-size: 14px; gap: 14px; flex-wrap: wrap; }
+  nav a { padding: 6px 0; }
   .wordmark { font-size: 18px; gap: 8px; }
   .wordmark svg { width: 24px; }
   section { padding-top: 64px; }
@@ -185,6 +358,12 @@ html:has(dialog[open]) { overflow-y: hidden; }
   #presets button { padding: 12px 8px; }
   textarea, pre { padding: 12px; }
   #fixture, #explanation { margin-bottom: 16px; min-height: 0; }
+  .candidate { padding: 16px; }
+  .candidate-head h3 { font-size: 20px; }
+  .facts { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .facts dt { margin-top: 6px; font-size: 12px; }
+  .ab-actions { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .reveal-panel { padding: 18px; }
   dialog h2 { font-size: 23px; }
 }
 @media (max-width: 355px) {
