@@ -1042,22 +1042,43 @@ test('#verdict grades only 1 SUPPORTED + 1 REJECTED pairs and derives picked rev
   assert.doesNotMatch(nullReveal, /\b(Correct|Incorrect)\b/)
   assert.ok(!nullReveal.includes('you shipped v1'))
 
-  // 2. v2 ledger body.duration_ms = 999 -> two REJECTED proofs -> ungraded, dynamically identifies v2 in both orders
+  // 2. v2 ledger body.duration_ms = 999 -> UNKNOWN (body-drift) + ungraded, even when paired with valid v1 same-version hit
   const bodyDriftRuns = structuredClone(globalThis.reverseRuns)
   bodyDriftRuns[1].ledger[1].body.duration_ms = 999
   const pairDrift = proof.evaluatePair(bodyDriftRuns)
   assert.equal(pairDrift.supportedCount, 0)
-  assert.equal(pairDrift.rejectedCount, 2)
+  assert.equal(pairDrift.rejectedCount, 1)
+  assert.equal(pairDrift.unknownCount, 1)
   assert.equal(pairDrift.supportedSlot, null)
-  assert.equal(pairDrift.rejectedSlot, null)
-  assert.equal(pairDrift.slots[1].proof.verdict, 'REJECTED')
-  assert.equal(pairDrift.slots[1].proof.rootCause, 'body-drift')
+  assert.equal(pairDrift.rejectedSlot, 'A')
+  assert.equal(pairDrift.slots[1].proof.verdict, 'UNKNOWN')
+  assert.ok(pairDrift.slots[1].proof.reasons.includes('body-drift'))
+
+  const driftVsSameHit = [buildSameVersionHitRun(), structuredClone(bodyDriftRuns[1])]
+  const hDriftVsHit = createLabHarness({ hash: '#verdict', runsOverride: driftVsSameHit, randomValue: 0.25 })
+  hDriftVsHit.el('#pick-b').click()
+  const driftVsHitReveal = hDriftVsHit.collectSubtreeDump(hDriftVsHit.el('#ab-reveal'))
+  assert.ok(driftVsHitReveal.includes('UNKNOWN — Inconclusive'))
+  assert.ok(driftVsHitReveal.includes('body-drift'))
+  assert.doesNotMatch(driftVsHitReveal, /\b(Correct|Incorrect)\b/)
+
+  // 2b. Genuine two REJECTED proofs (v2 server-version-mismatch) -> ungraded, dynamically identifies v2 in both orders
+  const versionMismatchV2 = structuredClone(v2Run)
+  versionMismatchV2.ledger[1].version = '2024-legacy'
+  versionMismatchV2.turns[1].served = '2024-legacy'
+  versionMismatchV2.turns[2].served = '2024-legacy'
+  const twoRejectedRuns = [structuredClone(v1Run), versionMismatchV2]
+  const pairTwoRej = proof.evaluatePair(twoRejectedRuns)
+  assert.equal(pairTwoRej.supportedCount, 0)
+  assert.equal(pairTwoRej.rejectedCount, 2)
+  assert.equal(pairTwoRej.slots[1].proof.verdict, 'REJECTED')
+  assert.equal(pairTwoRej.slots[1].proof.rootCause, 'server-version-mismatch')
 
   for (const { randomValue, v2PickSelector, v2Label } of [
     { randomValue: 0.25, v2PickSelector: '#pick-b', v2Label: 'Candidate B' },
     { randomValue: 0.75, v2PickSelector: '#pick-a', v2Label: 'Candidate A' }
   ]) {
-    const hTwoRejected = createLabHarness({ hash: '#verdict', runsOverride: structuredClone(bodyDriftRuns), randomValue })
+    const hTwoRejected = createLabHarness({ hash: '#verdict', runsOverride: structuredClone(twoRejectedRuns), randomValue })
     assert.equal(hTwoRejected.el('#refute-banner').hidden, false)
     assert.ok(hTwoRejected.el('#refute-banner').textContent.includes('Not graded — requires one SUPPORTED and one REJECTED proof'))
     hTwoRejected.el(v2PickSelector).click()
@@ -1078,11 +1099,11 @@ test('#verdict grades only 1 SUPPORTED + 1 REJECTED pairs and derives picked rev
   assert.doesNotMatch(twoSuppReveal, /\b(Correct|Incorrect)\b/)
 
   // 4. Inverted gradable pair (v1 SUPPORTED, v2 REJECTED) derives picked revision/trace dynamically (never hardcodes v1/v2)
-  const invertedGradableRuns = [buildSameVersionHitRun(), structuredClone(bodyDriftRuns[1])]
+  const invertedGradableRuns = [buildSameVersionHitRun(), structuredClone(versionMismatchV2)]
   const hPickRejectedV2 = createLabHarness({ hash: '#verdict', runsOverride: structuredClone(invertedGradableRuns), randomValue: 0.25 })
   hPickRejectedV2.el('#pick-b').click()
   const rejV2Text = hPickRejectedV2.collectSubtreeDump(hPickRejectedV2.el('#ab-reveal'))
-  assert.ok(rejV2Text.includes('Incorrect — you shipped v2 (Trace 762e7cd6), whose receipt failed verification (body-drift).'))
+  assert.ok(rejV2Text.includes('Incorrect — you shipped v2 (Trace 762e7cd6), whose receipt failed verification (version-drift).'))
   assert.ok(!rejV2Text.includes('you shipped v1'))
 
   const hPickSupportedV1 = createLabHarness({ hash: '#verdict', runsOverride: structuredClone(invertedGradableRuns), randomValue: 0.25 })

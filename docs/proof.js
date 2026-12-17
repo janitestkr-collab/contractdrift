@@ -531,7 +531,7 @@ globalThis.ContractDriftProof = (() => {
     const isSubstantiveRejection = Boolean(
       verifierResult &&
       !verifierResult.ok &&
-      (verifierResult.code === 'version-drift' || verifierResult.code === 'body-drift')
+      verifierResult.code === 'version-drift'
     )
     if (verifierResult && !verifierResult.ok && !isSubstantiveRejection) {
       addReason(verifierResult.code || 'malformed-evidence')
@@ -569,10 +569,12 @@ globalThis.ContractDriftProof = (() => {
         isSubstantiveRejection &&
         originTurnIndex === 1 &&
         t2.hit === false &&
-        l2.downstream.length === 3
+        l2.downstream.length === 3 &&
+        serverRow.version === t2.served &&
+        serverRow.version !== t2.version
       ) {
         verdict = 'REJECTED'
-        rootCause = verifierResult.code === 'version-drift' ? 'server-version-mismatch' : 'body-drift'
+        rootCause = 'server-version-mismatch'
       } else {
         addReason('contradictory-cache-evidence')
       }
